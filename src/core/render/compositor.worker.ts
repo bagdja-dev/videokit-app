@@ -13,6 +13,7 @@ import { isColorSegment } from './types';
 import { AUDIO_SAMPLE_RATE } from './audio';
 import { createFitDrawer } from './draw-fit';
 import type { AvatarOverlayRenderer } from '../avatar/overlay-renderer';
+import type { AnimLayerRenderer } from '../anim/layer';
 
 const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
 
@@ -108,15 +109,21 @@ async function run(start: Extract<ToWorker, { type: 'start' }>) {
       }
     }
 
+    const bytes = async (key: string) => {
+      const s = sources[key];
+      if (!s) throw new Error(`Sumber "${key}" tidak diberikan`);
+      return typeof s === 'string' ? (await fetch(s)).arrayBuffer() : s.arrayBuffer();
+    };
+    // Lapisan adegan animasi (Studio Animasi): three.js dimuat hanya bila spec memakainya.
+    let anim: AnimLayerRenderer | null = null;
+    if (spec.anim_scene) {
+      const { createAnimLayer } = await import('../anim/layer');
+      anim = await createAnimLayer(spec.anim_scene, await bytes(spec.anim_scene.input), W, H);
+    }
     // Lapisan avatar (tool Avatar Rekam): three.js dimuat hanya bila spec memakainya.
     let avatar: AvatarOverlayRenderer | null = null;
     const ov = spec.overlays?.[0];
     if (ov) {
-      const bytes = async (key: string) => {
-        const s = sources[key];
-        if (!s) throw new Error(`Sumber "${key}" tidak diberikan`);
-        return typeof s === 'string' ? (await fetch(s)).arrayBuffer() : s.arrayBuffer();
-      };
       const { createAvatarOverlay } = await import('../avatar/overlay-renderer');
       avatar = await createAvatarOverlay(ov, await bytes(ov.input), await bytes(ov.motion), W, H, FPS);
     }
@@ -173,12 +180,17 @@ async function run(start: Extract<ToWorker, { type: 'start' }>) {
           if (value) drawFit(value.canvas, value.canvas.width, value.canvas.height, cur.seg.fit, clear);
         }
       }
-      // c. avatar
+      // c. adegan animasi (layar penuh)
+      if (anim?.active(tMs)) {
+        anim.render(tMs);
+        ctx.drawImage(anim.canvas, 0, 0, W, H);
+      }
+      // d. avatar
       if (avatar?.active(tMs)) {
         avatar.render(tMs);
         ctx.drawImage(avatar.canvas, avatar.rect.x, avatar.rect.y);
       }
-      // d. subtitle
+      // e. subtitle
       const sub = subtitleAt(tMs);
       if (sub) ctx.drawImage(sub.bitmap, 0, 0, W, H);
       await videoSource.add(i / FPS, 1 / FPS);
@@ -189,6 +201,7 @@ async function run(start: Extract<ToWorker, { type: 'start' }>) {
     await cur?.iter?.return(undefined);
     await bgIter?.return(undefined);
     avatar?.dispose();
+    anim?.dispose();
     videoSource.close();
     post({ type: 'progress', progress: { stage: 'finalizing', progress: 1 } });
     await output.finalize();

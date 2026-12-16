@@ -38,6 +38,14 @@ export const TOOLS: readonly ToolInfo[] = [
     internal: true,
   },
   {
+    id: 'anim-lab',
+    name: 'Anim Lab',
+    description: 'PoC Studio Animasi: karakter, gerak, dan lokasi dari kode digerakkan scene JSON → MP4. Halaman internal tim.',
+    href: '/dev/anim-lab/',
+    badge: 'Internal',
+    internal: true,
+  },
+  {
     id: 'avatar-lab',
     name: 'Avatar Lab',
     description: 'PoC avatar VRM yang mengikuti wajah & suara (tool Avatar Rekam). Halaman internal tim.',

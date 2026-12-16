@@ -85,6 +85,11 @@ export function validateSpec(spec: RenderSpecV1): SpecIssue[] {
     if (ov.background && !HEX.test(ov.background)) issues.push({ path: `${p}.background`, message: 'Warna harus #RRGGBB' });
   });
   if ((spec.overlays?.length ?? 0) > 1) issues.push({ path: 'overlays', message: 'Versi ini hanya mendukung satu avatar per video' });
+  if (spec.anim_scene) {
+    const a = spec.anim_scene;
+    if (spec.inputs[a.input]?.kind !== 'anim') issues.push({ path: 'anim_scene.input', message: 'Input episode animasi tidak ada' });
+    if (!(a.end_ms > a.start_ms) || a.start_ms < 0 || a.end_ms > o.duration_ms) issues.push({ path: 'anim_scene', message: 'Rentang adegan animasi di luar durasi' });
+  }
   if (spec.subtitles && spec.inputs[spec.subtitles.input]?.kind !== 'subtitle') {
     issues.push({ path: 'subtitles.input', message: 'Input subtitle tidak ada' });
   }

@@ -3,8 +3,8 @@
 
 export type Fit = 'cover' | 'contain' | 'blur';
 export type Underflow = 'freeze' | 'loop';
-/** `avatar` = file .vrm, `motion` = motion track v1 (tool Avatar Rekam). */
-export type InputKind = 'video' | 'image' | 'audio' | 'subtitle' | 'avatar' | 'motion';
+/** `avatar` = file .vrm, `motion` = motion track v1 (tool Avatar Rekam), `anim` = episode JSON (Studio Animasi). */
+export type InputKind = 'video' | 'image' | 'audio' | 'subtitle' | 'avatar' | 'motion' | 'anim';
 
 export interface RenderOutput {
   width: number;
@@ -141,6 +141,16 @@ export interface AvatarOverlay {
   calibration?: { head: { pitch: number; yaw: number; roll: number }; rest: Record<string, number> };
 }
 
+/**
+ * Lapisan adegan animasi 3D (plan/videokit/animation-studio): episode JSON dirender three.js per frame, layar penuh,
+ * di atas segmen video dan di bawah avatar & subtitle. Hanya executor browser (seperti avatar, AV-D5 / P7).
+ */
+export interface AnimSceneLayer {
+  input: string;
+  start_ms: number;
+  end_ms: number;
+}
+
 export interface RenderSpecV1 {
   spec_version: 1;
   output: RenderOutput;
@@ -150,6 +160,7 @@ export interface RenderSpecV1 {
   audio_tracks: AudioTrack[];
   subtitles?: { input: string; font_set: string };
   overlays?: AvatarOverlay[];
+  anim_scene?: AnimSceneLayer;
 }
 
 /** Sumber input untuk executor browser: Blob/File lokal (tanpa upload) atau URL. */
