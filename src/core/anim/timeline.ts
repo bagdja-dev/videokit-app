@@ -1,8 +1,10 @@
 // Episode script → timeline absolut (overview §5.1 "Aturan waktu"). Fungsi murni: durasi beat dari audio (atau
 // perkiraan), durasi scene = jumlah beat + jeda. Tidak ada angka durasi yang ditulis AI.
+import { bgmById, sfxById } from './audio/library';
+import { propById, resolveLocation, spawnsOf, type SpawnInfo } from './environment/catalog';
 import { estimateSpeechMs, visemesFromText } from './lipsync';
 import { gestureById } from './motion/library';
-import type { AnimEpisode, BeatSpec, CameraSpec, Expression, SceneSpec } from './types';
+import type { AnimEpisode, BeatSpec, CameraSpec, Expression, OverlaySpec, SceneSpec } from './types';
 import { EXPRESSIONS } from './types';
 
 export const DEFAULT_BEAT_GAP_MS = 250;
@@ -23,15 +25,21 @@ export interface CompiledBeat {
 
 export interface CompiledShot { startMs: number; endMs: number; camera: CameraSpec }
 
+export interface CompiledGesture { gesture: string; start: number; target?: string }
+
 export interface CompiledActor {
   character: string;
   spawn: string;
+  pose: 'berdiri' | 'duduk';
   facing?: string;
   /** Detik relatif awal scene. */
-  gestures: { gesture: string; start: number }[];
+  gestures: CompiledGesture[];
   expressions: { at: number; expression: Expression }[];
   speech: { start: number; end: number; visemes: string }[];
   look: { start: number; target: string }[];
+  moves: { start: number; to: string; speed?: number }[];
+  /** Barang di tangan; entri pertama tiap tangan = keadaan awal (at 0). */
+  items: { at: number; hand: 'R' | 'L'; item: string | null }[];
 }
 
 export interface CompiledScene {
@@ -43,6 +51,7 @@ export interface CompiledScene {
   beats: CompiledBeat[];
   shots: CompiledShot[];
   actors: CompiledActor[];
+  overlay?: OverlaySpec;
 }
 
 export interface CompiledEpisode {
@@ -50,6 +59,8 @@ export interface CompiledEpisode {
   durationMs: number;
   scenes: CompiledScene[];
   voice: { input: string; startMs: number; endMs: number }[];
+  sfx: { id: string; startMs: number; volume?: number }[];
+  bgm?: { id: string; volume?: number };
 }
 
 export class AnimError extends Error {
@@ -58,7 +69,12 @@ export class AnimError extends Error {
 
 const beatDuration = (b: BeatSpec) => Math.max(200, Math.round(b.durationMs ?? estimateSpeechMs(b.line)));
 
-/** Cek rujukan yang bisa dicek tanpa lokasi (tokoh, gesture, ekspresi). Spawn dicek saat panggung dibangun. */
+const list = (xs: Iterable<string>, max = 12) => { const a = [...xs]; return a.length > max ? `${a.slice(0, max).join(', ')}, …` : a.join(', '); };
+
+/**
+ * Cek rujukan antar-bagian (tokoh, lokasi, titik, gesture, barang, audio). Bentuk data dicek zod (schema.ts);
+ * fungsi ini tetap berdiri sendiri agar panggung aman dari JSON yang tidak lewat validator.
+ */
 export function checkEpisode(ep: AnimEpisode): string[] {
   const issues: string[] = [];
   if (ep.version !== 1) issues.push('version harus 1');
@@ -66,31 +82,61 @@ export function checkEpisode(ep: AnimEpisode): string[] {
   if (!ep.scenes.length) issues.push('Episode tanpa scene');
   const chars = new Set(Object.keys(ep.characters));
   const expr = new Set<string>(EXPRESSIONS);
+  if (ep.bgm && !bgmById.has(ep.bgm.id)) issues.push(`bgm.id: "${ep.bgm.id}" tidak ada (pilihan: ${list(bgmById.keys())})`);
   ep.scenes.forEach((s, si) => {
     const p = `scenes[${si}]`;
     const cast = new Set(s.actors.map((a) => a.character));
+    const env = resolveLocation(s.environment, ep.environments);
+    const spawns: Record<string, SpawnInfo> = env ? spawnsOf(env) : {};
+    if (!env) issues.push(`${p}.environment: lokasi "${s.environment}" tidak ada`);
+    const spawnOk = (name: string, where: string) => {
+      if (env && !spawns[name]) issues.push(`${where}: titik "${name}" tidak ada di ${env.id} (pilihan: ${list(Object.keys(spawns))})`);
+    };
+    const castOk = (id: string | undefined, where: string, allowCamera = false) => {
+      if (!id || cast.has(id) || (allowCamera && id === 'kamera')) return;
+      issues.push(`${where}: "${id}" tidak ada di scene (pemeran: ${list(cast)}${allowCamera ? ', kamera' : ''})`);
+    };
+    const itemOk = (item: string | null | undefined, where: string) => {
+      if (item && !propById.get(item)?.handheld) issues.push(`${where}: "${item}" bukan barang yang bisa dipegang`);
+    };
+    const used = new Map<string, string>();
     s.actors.forEach((a, ai) => {
-      if (!chars.has(a.character)) issues.push(`${p}.actors[${ai}]: tokoh "${a.character}" tidak ada`);
-      if (a.expression && !expr.has(a.expression)) issues.push(`${p}.actors[${ai}]: ekspresi "${a.expression}" tidak dikenal`);
+      const q = `${p}.actors[${ai}]`;
+      if (!chars.has(a.character)) issues.push(`${q}: tokoh "${a.character}" tidak ada`);
+      if (a.expression && !expr.has(a.expression)) issues.push(`${q}: ekspresi "${a.expression}" tidak dikenal`);
+      spawnOk(a.spawn, `${q}.spawn`);
+      if (a.pose === 'duduk' && spawns[a.spawn] && !spawns[a.spawn]!.seat) issues.push(`${q}.pose: titik "${a.spawn}" bukan kursi — tidak bisa duduk`);
+      if (used.has(a.spawn)) issues.push(`${q}.spawn: "${a.spawn}" sudah dipakai ${used.get(a.spawn)}`);
+      used.set(a.spawn, a.character);
+      if (a.facing) castOk(a.facing, `${q}.facing`, true);
+      itemOk(a.holding?.R, `${q}.holding.R`);
+      itemOk(a.holding?.L, `${q}.holding.L`);
     });
-    if (s.camera.target && !cast.has(s.camera.target)) issues.push(`${p}.camera.target: "${s.camera.target}" tidak ada di scene`);
+    castOk(s.camera.target, `${p}.camera.target`);
+    castOk(s.camera.from, `${p}.camera.from`);
     if (!s.beats.length) issues.push(`${p}: scene tanpa beat`);
     s.beats.forEach((b, bi) => {
       const q = `${p}.beats[${bi}]`;
-      if (!cast.has(b.speaker)) issues.push(`${q}.speaker: "${b.speaker}" tidak ada di scene`);
+      castOk(b.speaker, `${q}.speaker`);
       if (b.expression && !expr.has(b.expression)) issues.push(`${q}.expression: "${b.expression}" tidak dikenal`);
-      if (b.lookAt && b.lookAt !== 'kamera' && !cast.has(b.lookAt)) issues.push(`${q}.lookAt: "${b.lookAt}" tidak ada di scene`);
-      if (b.camera?.target && !cast.has(b.camera.target)) issues.push(`${q}.camera.target: "${b.camera.target}" tidak ada di scene`);
+      castOk(b.lookAt, `${q}.lookAt`, true);
+      castOk(b.camera?.target, `${q}.camera.target`);
+      castOk(b.camera?.from, `${q}.camera.from`);
       b.gestures?.forEach((g, gi) => {
         if (!gestureById.has(g.gesture)) issues.push(`${q}.gestures[${gi}]: gesture "${g.gesture}" tidak ada`);
-        if (g.actor && !cast.has(g.actor)) issues.push(`${q}.gestures[${gi}].actor: "${g.actor}" tidak ada di scene`);
+        castOk(g.actor, `${q}.gestures[${gi}].actor`);
+        castOk(g.target, `${q}.gestures[${gi}].target`, true);
         if (!(g.at >= 0)) issues.push(`${q}.gestures[${gi}].at harus ≥ 0`);
       });
       b.reactions?.forEach((r, ri) => {
-        if (!cast.has(r.character)) issues.push(`${q}.reactions[${ri}]: "${r.character}" tidak ada di scene`);
+        castOk(r.character, `${q}.reactions[${ri}].character`);
         if (r.gesture && !gestureById.has(r.gesture)) issues.push(`${q}.reactions[${ri}]: gesture "${r.gesture}" tidak ada`);
         if (r.expression && !expr.has(r.expression)) issues.push(`${q}.reactions[${ri}]: ekspresi "${r.expression}" tidak dikenal`);
+        castOk(r.target, `${q}.reactions[${ri}].target`, true);
       });
+      b.moves?.forEach((m, mi) => { castOk(m.actor, `${q}.moves[${mi}].actor`); spawnOk(m.to, `${q}.moves[${mi}].to`); });
+      b.items?.forEach((it, ii) => { castOk(it.actor, `${q}.items[${ii}].actor`); itemOk(it.item, `${q}.items[${ii}].item`); });
+      b.sfx?.forEach((x, xi) => { if (!sfxById.has(x.id)) issues.push(`${q}.sfx[${xi}]: "${x.id}" tidak ada (pilihan: ${list(sfxById.keys())})`); });
       if (b.visemes && b.durationMs && Math.abs(b.visemes.length - Math.round((b.durationMs * ep.meta.fps) / 1000)) > 2) {
         issues.push(`${q}.visemes: panjang tidak cocok dengan durasi`);
       }
@@ -111,55 +157,76 @@ export function compileEpisode(ep: AnimEpisode): CompiledEpisode {
   const fps = ep.meta.fps;
   const scenes: CompiledScene[] = [];
   const voice: CompiledEpisode['voice'] = [];
+  const sfx: CompiledEpisode['sfx'] = [];
   let cursor = 0;
 
   ep.scenes.forEach((s, si) => {
     const sceneStart = cursor;
-    const actors = new Map<string, CompiledActor>(s.actors.map((a) => [a.character, {
-      character: a.character, spawn: a.spawn, facing: a.facing,
-      gestures: [], expressions: [{ at: 0, expression: a.expression ?? 'netral' }], speech: [], look: [],
-    }]));
+    const actors = new Map<string, CompiledActor>(s.actors.map((a) => {
+      const items: CompiledActor['items'] = [];
+      if (a.holding?.R) items.push({ at: 0, hand: 'R', item: a.holding.R });
+      if (a.holding?.L) items.push({ at: 0, hand: 'L', item: a.holding.L });
+      return [a.character, {
+        character: a.character, spawn: a.spawn, pose: a.pose ?? 'berdiri', facing: a.facing,
+        gestures: [], expressions: [{ at: 0, expression: a.expression ?? 'netral' }], speech: [], look: [], moves: [], items,
+      }];
+    }));
     const beats: CompiledBeat[] = [];
     const shots: CompiledShot[] = [];
     let t = sceneStart;
     s.beats.forEach((b, bi) => {
       const dur = beatDuration(b);
       const gap = b.gapAfterMs ?? DEFAULT_BEAT_GAP_MS;
-      const start = t, speechEnd = t + dur, end = speechEnd + gap;
+      const start = Math.max(sceneStart, t + (b.offsetMs ?? 0));
+      const speechEnd = start + dur, end = speechEnd + gap;
       const rel = (ms: number) => (ms - sceneStart) / 1000;
+      const r0 = rel(start);
       const visemes = b.visemes ?? visemesFromText(b.line, dur, fps);
       beats.push({ scene: si, index: bi, startMs: start, endMs: end, speechEndMs: speechEnd, speaker: b.speaker, line: b.line, audio: b.audio, visemes });
       if (b.audio) voice.push({ input: b.audio, startMs: start, endMs: speechEnd });
 
+      const look = defaultLook(s, b.speaker, b.lookAt);
       const sp = actors.get(b.speaker)!;
-      sp.speech.push({ start: rel(start), end: rel(speechEnd), visemes });
-      if (b.expression) sp.expressions.push({ at: rel(start), expression: b.expression });
-      for (const g of b.gestures ?? []) actors.get(g.actor ?? b.speaker)!.gestures.push({ gesture: g.gesture, start: rel(start) + g.at });
+      sp.speech.push({ start: r0, end: rel(speechEnd), visemes });
+      if (b.expression) sp.expressions.push({ at: r0, expression: b.expression });
+      for (const g of b.gestures ?? []) {
+        const who = g.actor ?? b.speaker;
+        actors.get(who)!.gestures.push({ gesture: g.gesture, start: r0 + g.at, target: g.target ?? (who === b.speaker ? look : b.speaker) });
+      }
       for (const r of b.reactions ?? []) {
         const a = actors.get(r.character)!;
-        if (r.expression) a.expressions.push({ at: rel(start) + r.at, expression: r.expression });
-        if (r.gesture) a.gestures.push({ gesture: r.gesture, start: rel(start) + r.at });
+        if (r.expression) a.expressions.push({ at: r0 + r.at, expression: r.expression });
+        if (r.gesture) a.gestures.push({ gesture: r.gesture, start: r0 + r.at, target: r.target ?? b.speaker });
       }
-      const look = defaultLook(s, b.speaker, b.lookAt);
-      for (const a of actors.values()) a.look.push({ start: rel(start), target: a.character === b.speaker ? look : b.speaker });
+      for (const m of b.moves ?? []) actors.get(m.actor ?? b.speaker)!.moves.push({ start: r0 + m.at, to: m.to, speed: m.speed });
+      for (const it of b.items ?? []) actors.get(it.actor ?? b.speaker)!.items.push({ at: r0 + it.at, hand: it.hand, item: it.item });
+      for (const x of b.sfx ?? []) sfx.push({ id: x.id, startMs: start + Math.round(x.at * 1000), volume: x.volume });
+      for (const a of actors.values()) a.look.push({ start: r0, target: a.character === b.speaker ? look : b.speaker });
 
       const cam = b.camera ?? s.camera;
       const prev = shots[shots.length - 1];
       if (prev && prev.camera === cam) prev.endMs = end;
-      else shots.push({ startMs: start, endMs: end, camera: cam });
+      else {
+        if (prev) prev.endMs = start;
+        shots.push({ startMs: start, endMs: end, camera: cam });
+      }
       t = end;
     });
     const sceneEnd = t + (s.padAfterMs ?? DEFAULT_SCENE_PAD_MS);
+    shots[0]!.startMs = sceneStart;
     shots[shots.length - 1]!.endMs = sceneEnd;
     for (const a of actors.values()) {
       a.gestures.sort((x, y) => x.start - y.start);
       a.expressions.sort((x, y) => x.at - y.at);
+      a.moves.sort((x, y) => x.start - y.start);
+      a.items.sort((x, y) => x.at - y.at);
     }
-    scenes.push({ index: si, id: s.id, environment: s.environment, startMs: sceneStart, endMs: sceneEnd, beats, shots, actors: [...actors.values()] });
+    scenes.push({ index: si, id: s.id, environment: s.environment, startMs: sceneStart, endMs: sceneEnd, beats, shots, actors: [...actors.values()], overlay: s.overlay });
     cursor = sceneEnd;
   });
 
-  return { fps, durationMs: cursor, scenes, voice };
+  sfx.sort((a, b) => a.startMs - b.startMs);
+  return { fps, durationMs: cursor, scenes, voice, sfx, bgm: ep.bgm };
 }
 
 export function sceneAt(ep: CompiledEpisode, tMs: number): CompiledScene {
@@ -170,4 +237,11 @@ export function sceneAt(ep: CompiledEpisode, tMs: number): CompiledScene {
 export function shotAt(scene: CompiledScene, tMs: number): CompiledShot {
   for (const s of scene.shots) if (tMs < s.endMs) return s;
   return scene.shots[scene.shots.length - 1]!;
+}
+
+/** Barang di tangan pada t (detik scene). */
+export function itemAt(actor: CompiledActor, hand: 'R' | 'L', t: number): string | null {
+  let item: string | null = null;
+  for (const it of actor.items) { if (it.hand !== hand) continue; if (it.at <= t) item = it.item; else break; }
+  return item;
 }

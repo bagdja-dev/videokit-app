@@ -46,6 +46,14 @@ export const TOOLS: readonly ToolInfo[] = [
     internal: true,
   },
   {
+    id: 'anim-kit',
+    name: 'Galeri Kit Animasi',
+    description: 'Semua tokoh, ekspresi, gerakan, lokasi, dan kamera Studio Animasi — generator tokoh & validasi JSON. Halaman internal tim.',
+    href: '/dev/anim-kit/',
+    badge: 'Internal',
+    internal: true,
+  },
+  {
     id: 'avatar-lab',
     name: 'Avatar Lab',
     description: 'PoC avatar VRM yang mengikuti wajah & suara (tool Avatar Rekam). Halaman internal tim.',

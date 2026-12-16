@@ -1,11 +1,16 @@
 'use client';
 
-// Anim Lab — PoC Fase F0 Studio Animasi (plan/videokit/animation-studio/execution-plan.md): karakter dari kode,
-// wajah 2.5D, pose + solver, lokasi, scene JSON 10-an detik → pratinjau → uji determinisme → render MP4.
+// Anim Lab — Studio Animasi F0/F1 (plan/videokit/animation-studio/execution-plan.md): karakter dari kode,
+// wajah 2.5D, pose + solver, lokasi dari data, scene JSON → pratinjau (+SFX/BGM/overlay) → uji determinisme → MP4.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ANIM_LOUDNESS, audioUrl, BGM_GAIN, SFX_GAIN } from '@/core/anim/audio/library';
+import { episodeAudio } from '@/core/anim/audio/tracks';
 import { visemesFromAudio } from '@/core/anim/lipsync';
 import { GESTURES } from '@/core/anim/motion/library';
-import { SAMPLE_CHARACTERS, SAMPLE_LINES, sampleEpisode } from '@/core/anim/samples/f0-office';
+import { drawOverlay, loadOverlayFont } from '@/core/anim/overlay';
+import { KIT_VERSION } from '@/core/anim/registry';
+import { SAMPLE_LINES, sampleEpisode } from '@/core/anim/samples/f0-office';
+import { F1_CHARACTERS, F1_LINES, f1Episode } from '@/core/anim/samples/f1-satire';
 import { AnimStage } from '@/core/anim/stage';
 import type { CompiledEpisode } from '@/core/anim/timeline';
 import type { AnimEpisode, StyleId } from '@/core/anim/types';
@@ -19,9 +24,11 @@ const OUTPUT = { width: 1080, height: 1920 };
 const VOICE_FX: Record<string, VoiceFx> = {
   char_pak_bowo: { pitch_semitones: -5, formant: 0.5, warmth_db: 2 },
   char_mbak_sari: { pitch_semitones: 1 },
+  char_dimas: { pitch_semitones: -3, formant: 0.25 },
 };
+const ALL_LINES = [...SAMPLE_LINES, ...F1_LINES];
 
-type Mode = 'episode' | 'gesture';
+type Mode = 'f1' | 'f0' | 'gesture';
 interface LineAudio { blob: Blob; buffer: AudioBuffer; durationMs: number; visemes: string }
 interface HashResult { ok: boolean; hashes?: Record<number, string>; loadMs?: number; msPerFrame?: number; error?: string }
 
@@ -50,11 +57,11 @@ function withAudio(ep: AnimEpisode, audio: Record<string, LineAudio> | null): An
 function gestureEpisode(style: StyleId, raw: boolean, character: string, gesture: string): AnimEpisode {
   const dur = 3600;
   return {
-    version: 1, kitVersion: '2026.12.0-f0', meta: { title: `Uji ${gesture}`, fps: FPS }, style,
-    characters: { [character]: SAMPLE_CHARACTERS[character]! },
+    version: 1, kitVersion: KIT_VERSION, meta: { title: `Uji ${gesture}`, fps: FPS }, style,
+    characters: { [character]: F1_CHARACTERS[character]! },
     debug: raw ? { rawMotion: true } : undefined,
     scenes: [{
-      id: 'uji', environment: 'env_kantor_malam',
+      id: 'uji', environment: 'env_studio',
       camera: { preset: 'medium', target: character },
       actors: [{ character, spawn: 'tengah', facing: 'kamera' }],
       beats: [{ speaker: character, line: '', durationMs: dur, visemes: '-'.repeat((dur * FPS) / 1000), gestures: [{ gesture, at: 0.4 }], lookAt: 'kamera', gapAfterMs: 0 }],
@@ -75,6 +82,8 @@ const fmt = (ms: number) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).t
 
 export default function AnimLab() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayRef = useRef<HTMLCanvasElement>(null);
+  const kitAudio = useRef<Record<string, { blob: Blob; buffer: AudioBuffer }>>({});
   const stageRef = useRef<AnimStage | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const play = useRef<Playback>(null);
@@ -84,7 +93,7 @@ export default function AnimLab() {
   // Parameter URL (uji otomatis): ?style=flat&raw=1. Halaman hanya dirender di klien (di balik RequireAuth).
   const [style, setStyle] = useState<StyleId>(() => (urlParam('style') === 'flat' ? 'flat' : 'toy'));
   const [raw, setRaw] = useState(() => urlParam('raw') !== null);
-  const [mode, setMode] = useState<Mode>('episode');
+  const [mode, setMode] = useState<Mode>(() => (urlParam('ep') === 'f0' ? 'f0' : 'f1'));
   const [gesture, setGesture] = useState(GESTURES[0]!.id);
   const [character, setCharacter] = useState('char_pak_bowo');
   const [audio, setAudio] = useState<Record<string, LineAudio> | null>(null);
@@ -100,9 +109,9 @@ export default function AnimLab() {
   const autoStarted = useRef(false);
   const say = useCallback((m: string) => setLog((l) => [...l.slice(-30), `${new Date().toLocaleTimeString()} ${m}`]), []);
 
-  const episode = useMemo<AnimEpisode>(() => (mode === 'episode'
-    ? withAudio(sampleEpisode(style, raw), audio)
-    : gestureEpisode(style, raw, character, gesture)), [mode, style, raw, audio, character, gesture]);
+  const episode = useMemo<AnimEpisode>(() => (mode === 'gesture'
+    ? gestureEpisode(style, raw, character, gesture)
+    : withAudio(mode === 'f0' ? sampleEpisode(style, raw) : f1Episode(style, raw), audio)), [mode, style, raw, audio, character, gesture]);
 
   // --- panggung pratinjau
   useEffect(() => {
@@ -117,7 +126,7 @@ export default function AnimLab() {
       const ctx = new AudioContext();
       ctxRef.current = ctx;
       const out: Record<string, LineAudio> = {};
-      for (const l of SAMPLE_LINES) {
+      for (const l of ALL_LINES) {
         try {
           const res = await fetch(`/dev-samples/anim/${l.id}.m4a`);
           if (!res.ok) throw new Error(`${res.status}`);
@@ -127,6 +136,20 @@ export default function AnimLab() {
         } catch (e) { say(`Audio ${l.id} tidak ada (${String(e)}) — pakai perkiraan teks. Jalankan: node scripts/make-anim-samples.mjs`); }
       }
       if (Object.keys(out).length) { setAudio(out); say(`Audio contoh: ${Object.keys(out).length} kalimat dianalisis`); }
+      // Pustaka SFX/BGM kit (scripts/make-anim-audio.mjs).
+      const { SFX, BGM } = await import('@/core/anim/audio/library');
+      let n = 0;
+      for (const a of [...SFX, ...BGM]) {
+        try {
+          const res = await fetch(audioUrl(a.id));
+          if (!res.ok) throw new Error(`${res.status}`);
+          const blob = await res.blob();
+          kitAudio.current[a.id] = { blob, buffer: await ctx.decodeAudioData(await blob.arrayBuffer()) };
+          n++;
+        } catch { say(`Audio kit ${a.id} tidak ada — jalankan: node scripts/make-anim-audio.mjs`); }
+      }
+      say(`Audio kit: ${n} berkas`);
+      await loadOverlayFont();
       setAudioReady(true);
     })();
     return () => { void ctxRef.current?.close(); };
@@ -159,15 +182,23 @@ export default function AnimLab() {
     stopSources(play);
     const sources: AudioBufferSourceNode[] = [];
     const now = ctx.currentTime + 0.05;
-    for (const v of compiled.voice) {
-      const buf = audio?.[v.input]?.buffer;
-      if (!buf || v.endMs <= fromMs) continue;
+    const schedule = (buf: AudioBuffer | undefined, startMs: number, endMs: number, gain = 1, loop = false) => {
+      if (!buf || endMs <= fromMs) return;
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(ctx.destination);
-      src.start(now + Math.max(0, (v.startMs - fromMs) / 1000), Math.max(0, (fromMs - v.startMs) / 1000));
+      src.loop = loop;
+      const g = ctx.createGain();
+      g.gain.value = gain;
+      src.connect(g).connect(ctx.destination);
+      const offset = Math.max(0, (fromMs - startMs) / 1000);
+      src.start(now + Math.max(0, (startMs - fromMs) / 1000), loop ? offset % buf.duration : offset);
+      if (loop) src.stop(now + (endMs - Math.max(fromMs, startMs)) / 1000 + Math.max(0, (startMs - fromMs) / 1000));
       sources.push(src);
-    }
+    };
+    for (const v of compiled.voice) schedule(audio?.[v.input]?.buffer, v.startMs, v.endMs);
+    // Pratinjau: SFX & BGM tanpa ducking (ducking & normalisasi hanya di render akhir).
+    for (const x of compiled.sfx) { const b = kitAudio.current[x.id]?.buffer; if (b) schedule(b, x.startMs, x.startMs + b.duration * 1000, SFX_GAIN * (x.volume ?? 1)); }
+    if (compiled.bgm) schedule(kitAudio.current[compiled.bgm.id]?.buffer, 0, compiled.durationMs, BGM_GAIN * 0.6 * (compiled.bgm.volume ?? 1), true);
     play.current = { startCtx: now, fromMs, sources };
     setPlaying(true);
   }, [compiled, audio]);
@@ -191,6 +222,8 @@ export default function AnimLab() {
         }
         if (dirty.current) {
           stage.renderAt(timeRef.current);
+          const oc = overlayRef.current?.getContext('2d');
+          if (oc) { oc.clearRect(0, 0, PREVIEW.width, PREVIEW.height); drawOverlay(oc, compiled, timeRef.current, PREVIEW.width, PREVIEW.height); }
           dirty.current = false;
           const now = performance.now();
           if (now - lastUi > 80) { setTimeMs(timeRef.current); lastUi = now; }
@@ -236,11 +269,16 @@ export default function AnimLab() {
       const duration = compiled.durationMs;
       const speakerOf = new Map(compiled.scenes.flatMap((s) => s.beats.filter((b) => b.audio).map((b) => [b.audio!, b.speaker] as const)));
       const voice = compiled.voice.filter((v) => audio?.[v.input]);
-      const tracks: AudioTrack[] = voice.map((v) => ({ input: v.input, role: 'voice', start_ms: v.startMs, volume: 1, fx: VOICE_FX[speakerOf.get(v.input) ?? ''] }));
+      const kit = episodeAudio(compiled);
+      const kitInputs = kit.inputs.filter((id) => kitAudio.current[id]);
+      const tracks: AudioTrack[] = [
+        ...voice.map((v): AudioTrack => ({ input: v.input, role: 'voice', start_ms: v.startMs, volume: 1, fx: VOICE_FX[speakerOf.get(v.input) ?? ''] })),
+        ...kit.tracks.filter((t) => kitAudio.current[t.input]),
+      ];
       const spec: RenderSpecV1 = {
         spec_version: 1,
-        output: { ...OUTPUT, fps: FPS, duration_ms: duration, background_color: '#000000' },
-        inputs: { episode: { kind: 'anim' }, ...Object.fromEntries(voice.map((v) => [v.input, { kind: 'audio' as const }])) },
+        output: { ...OUTPUT, fps: FPS, duration_ms: duration, background_color: '#000000', loudness: { ...ANIM_LOUDNESS } },
+        inputs: { episode: { kind: 'anim' }, ...Object.fromEntries([...voice.map((v) => v.input), ...kitInputs].map((id) => [id, { kind: 'audio' as const }])) },
         video_track: [{ color: '#000000', start_ms: 0, end_ms: duration }],
         audio_tracks: tracks,
         anim_scene: { input: 'episode', start_ms: 0, end_ms: duration },
@@ -248,10 +286,13 @@ export default function AnimLab() {
       const sources = {
         episode: new Blob([JSON.stringify(episode)], { type: 'application/json' }),
         ...Object.fromEntries(voice.map((v) => [v.input, audio![v.input]!.blob])),
+        ...Object.fromEntries(kitInputs.map((id) => [id, kitAudio.current[id]!.blob])),
       };
       const r = await renderVideo(spec, sources, { onProgress: setProgress, fileName: `anim-${Date.now()}.mp4` });
       const frames = Math.round((duration * FPS) / 1000);
-      const text = `${(duration / 1000).toFixed(1)} dtk dirender dalam ${(r.stats.totalMs / 1000).toFixed(1)} dtk (${r.stats.realtimeFactor.toFixed(2)}× realtime) · ${(r.stats.videoMs / frames).toFixed(1)} ms/frame ${OUTPUT.width}×${OUTPUT.height} · ${(r.stats.bytes / 1e6).toFixed(1)} MB`;
+      const ld = r.stats.loudness;
+      const loudText = ld ? ` · audio ${ld.inputLufs.toFixed(1)} → ${ld.outputLufs.toFixed(1)} LUFS (gain ${ld.gainDb >= 0 ? '+' : ''}${ld.gainDb.toFixed(1)} dB, limiter ${ld.limiterDb.toFixed(1)} dB, puncak ${ld.peakDb.toFixed(1)} dBFS)` : '';
+      const text = `${(duration / 1000).toFixed(1)} dtk dirender dalam ${(r.stats.totalMs / 1000).toFixed(1)} dtk (${r.stats.realtimeFactor.toFixed(2)}× realtime) · ${(r.stats.videoMs / frames).toFixed(1)} ms/frame ${OUTPUT.width}×${OUTPUT.height} · ${(r.stats.bytes / 1e6).toFixed(1)} MB${loudText}`;
       setResult({ url: URL.createObjectURL(r.file), text });
       say(`Render selesai: ${text}`);
       if (auto) await e2ePost('/__e2e/upload', r.file, 'video/mp4');
@@ -265,10 +306,10 @@ export default function AnimLab() {
 
   // --- mode otomatis (E2E headless)
   useEffect(() => {
-    if (autoStarted.current || !audioReady || !compiled || mode !== 'episode' || !new URLSearchParams(location.search).has('auto')) return;
+    if (autoStarted.current || !audioReady || !compiled || mode === 'gesture' || !new URLSearchParams(location.search).has('auto')) return;
     autoStarted.current = true;
     (async () => {
-      const report: Record<string, unknown> = { userAgent: navigator.userAgent, style, raw, durationMs: compiled.durationMs, audioLines: Object.keys(audio ?? {}).length };
+      const report: Record<string, unknown> = { userAgent: navigator.userAgent, episode: mode, style, raw, durationMs: compiled.durationMs, audioLines: Object.keys(audio ?? {}).length, sfx: compiled.sfx.length, bgm: compiled.bgm?.id ?? null };
       try {
         const d = await testDeterminism();
         report.determinism = d;
@@ -288,11 +329,14 @@ export default function AnimLab() {
   return (
     <main className="vk-container">
       <h1 className={styles.title}>Anim Lab</h1>
-      <p className="vk-muted">PoC Fase F0 Studio Animasi — karakter, gerak, dan lokasi dibangun dari kode three.js, digerakkan oleh scene JSON. Tujuannya menilai: apakah gaya & geraknya cukup hidup untuk channel?</p>
+      <p className="vk-muted">Studio Animasi F0/F1 — karakter, gerak, dan lokasi dibangun dari kode three.js, digerakkan oleh scene JSON. Galeri kit: <a href="/dev/anim-kit/">/dev/anim-kit/</a>.</p>
 
       <div className={styles.grid}>
         <section className={`vk-card ${styles.stage}`}>
-          <canvas ref={canvasRef} width={PREVIEW.width} height={PREVIEW.height} className={styles.preview} aria-label="Pratinjau adegan" />
+          <div className={styles.canvasWrap}>
+            <canvas ref={canvasRef} width={PREVIEW.width} height={PREVIEW.height} className={styles.preview} aria-label="Pratinjau adegan" />
+            <canvas ref={overlayRef} width={PREVIEW.width} height={PREVIEW.height} className={styles.overlay} aria-hidden="true" />
+          </div>
           <div className={styles.transport}>
             {playing
               ? <button className="vk-btn" onClick={pause} aria-label="Jeda">❚❚</button>
@@ -327,14 +371,15 @@ export default function AnimLab() {
             <h2 className={styles.h2}>2. Yang diputar</h2>
             <div className={styles.row}>
               <div className={styles.seg} role="group" aria-label="Mode">
-                <button className={mode === 'episode' ? styles.on : ''} onClick={() => setMode('episode')}>Episode contoh</button>
+                <button className={mode === 'f1' ? styles.on : ''} onClick={() => setMode('f1')}>Episode F1 (30 dtk)</button>
+                <button className={mode === 'f0' ? styles.on : ''} onClick={() => setMode('f0')}>Episode F0</button>
                 <button className={mode === 'gesture' ? styles.on : ''} onClick={() => setMode('gesture')}>Uji satu gerakan</button>
               </div>
             </div>
             {mode === 'gesture' ? (
               <div className={styles.row}>
                 <select value={character} onChange={(e) => setCharacter(e.target.value)} aria-label="Tokoh">
-                  {Object.values(SAMPLE_CHARACTERS).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  {Object.values(F1_CHARACTERS).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
                 <select value={gesture} onChange={(e) => setGesture(e.target.value)} aria-label="Gerakan">
                   {GESTURES.map((g) => <option key={g.id} value={g.id}>{g.id.replace('gst_', '')} — {g.description}</option>)}
@@ -345,7 +390,7 @@ export default function AnimLab() {
                 {beats.map((b) => (
                   <li key={`${b.scene}-${b.index}`}>
                     <button className={timeMs >= b.startMs && timeMs < b.endMs ? styles.activeBeat : ''} onClick={() => seek(b.startMs)}>
-                      <strong>{SAMPLE_CHARACTERS[b.speaker]?.name}:</strong> {b.line} <span className="vk-muted">{fmt(b.startMs)}</span>
+                      <strong>{F1_CHARACTERS[b.speaker]?.name}:</strong> {b.line} <span className="vk-muted">{fmt(b.startMs)}</span>
                     </button>
                   </li>
                 ))}

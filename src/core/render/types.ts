@@ -12,6 +12,12 @@ export interface RenderOutput {
   fps: number;
   duration_ms: number;
   background_color: string;
+  /**
+   * Normalisasi loudness mix akhir (opsional; default mati = mix apa adanya seperti sebelumnya).
+   * Dua tahap: ukur loudness terintegrasi BS.1770 seluruh mix → satu gain ke `target_lufs` + limiter true-peak.
+   * Studio Animasi memakai −14 LUFS / −1 dBTP (acuan YouTube/TikTok).
+   */
+  loudness?: { target_lufs: number; true_peak_db?: number };
 }
 
 export interface RenderInput {
@@ -184,7 +190,12 @@ export interface RenderResult {
     realtimeFactor: number;
     bytes: number;
     audioCodec: 'aac' | 'opus';
+    /** Ada bila `output.loudness` dinyalakan. */
+    loudness?: LoudnessReport;
   };
 }
+
+export type { LoudnessReport } from './audio';
+import type { LoudnessReport } from './audio';
 
 export const isColorSegment = (s: VideoSegment): s is ColorSegment => 'color' in s;

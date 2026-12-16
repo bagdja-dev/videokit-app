@@ -184,6 +184,7 @@ async function run(start: Extract<ToWorker, { type: 'start' }>) {
       if (anim?.active(tMs)) {
         anim.render(tMs);
         ctx.drawImage(anim.canvas, 0, 0, W, H);
+        anim.drawOverlay(ctx, tMs, W, H);
       }
       // d. avatar
       if (avatar?.active(tMs)) {

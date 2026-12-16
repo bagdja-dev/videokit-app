@@ -1,10 +1,13 @@
 // Solver gerak (overview §4.2, P3/P4): pose kunci → target per sendi → spring per sendi (follow-through, overshoot)
-// → lapisan prosedural (napas, goyang, kedip, anggukan saat bicara, tatapan) → keadaan tokoh pada waktu t.
+// → lapisan prosedural (napas, goyang, kedip, anggukan saat bicara, tatapan, bidik lengan, siklus jalan, duduk)
+// → keadaan tokoh pada waktu t.
 // Deterministik: integrasi spring pada grid waktu tetap 1/240 dtk dari awal scene; mundur waktu = simulasi ulang.
 import type { CompiledActor } from '../timeline';
 import type { Ease, Expression, JointName, JointRotations, Vec3, Viseme } from '../types';
 import { JOINTS } from '../types';
 import { gestureById, poseById } from './library';
+import { clampInPlace } from './limits';
+import type { Locomotion } from './locomotion';
 
 export const SOLVER_HZ = 240;
 const DT = 1 / SOLVER_HZ;
@@ -25,6 +28,11 @@ const SPRING: Record<JointName, [number, number]> = {
 const ROOT_SPRING: [number, number] = [4, 0.85];
 /** Porsi arah pandang yang diambil kepala+badan (sisanya mata). */
 const LOOK_BODY = 0.42;
+/** Kanal kaki: mengikuti pose dasar (berdiri/duduk) kecuali gesture seluruh badan. */
+const LEG_JOINTS: JointName[] = ['upperLegL', 'lowerLegL', 'footL', 'upperLegR', 'lowerLegR', 'footR'];
+const LEG_CH = LEG_JOINTS.flatMap((j) => [J[j] * 3, J[j] * 3 + 1, J[j] * 3 + 2]);
+const IS_LEG = new Uint8Array(CH);
+for (const c of LEG_CH) IS_LEG[c] = 1;
 
 export interface ActorFrame {
   /** Rotasi per sendi (radian). */
@@ -44,7 +52,11 @@ export interface ActorFrame {
 /** Arah (yaw, pitch radian, relatif arah hadap tokoh) dari kepala tokoh ke target pada waktu t (detik scene). */
 export type LookResolver = (target: string, tSec: number) => [number, number];
 
-interface Key { t: number; v: Float64Array; ease: Ease }
+/** v null = pose dasar saat itu; legs false = kanal kaki mengikuti pose dasar. */
+interface Key { t: number; v: Float64Array | null; ease: Ease; legs: boolean }
+interface RootKey { t: number; v: Float64Array; ease: Ease }
+/** Pose dasar pada t (berdiri ↔ duduk). */
+export type BaseResolver = (t: number, out: Float64Array) => void;
 
 const ease = (e: Ease, u: number): number => {
   switch (e) {
@@ -66,7 +78,7 @@ function poseVec(joints: JointRotations | undefined): Float64Array {
   return v;
 }
 
-function sample(keys: Key[], t: number, out: Float64Array): void {
+function sampleRoot(keys: RootKey[], t: number, out: Float64Array): void {
   let i = 0;
   while (i + 1 < keys.length && keys[i + 1]!.t <= t) i++;
   const a = keys[i]!;
@@ -76,45 +88,90 @@ function sample(keys: Key[], t: number, out: Float64Array): void {
   for (let c = 0; c < out.length; c++) out[c] = a.v[c]! + (b.v[c]! - a.v[c]!) * u;
 }
 
-/** Bangun lintasan pose & root dari daftar gesture (gesture baru memotong yang lama di titik mulainya). */
-export function buildTracks(gestures: CompiledActor['gestures']): { pose: Key[]; root: Key[] } {
-  const rest = poseVec(poseById.get('pose_netral')!.joints);
-  let pose: Key[] = [{ t: 0, v: rest, ease: 'linear' }];
-  let root: Key[] = [{ t: 0, v: new Float64Array(3), ease: 'linear' }];
+function samplePose(keys: Key[], t: number, base: Float64Array, out: Float64Array): void {
+  let i = 0;
+  while (i + 1 < keys.length && keys[i + 1]!.t <= t) i++;
+  const a = keys[i]!;
+  const b = keys[i + 1];
+  const at = (k: Key, c: number) => (k.v && (k.legs || !IS_LEG[c]) ? k.v[c]! : base[c]!);
+  if (!b || t <= a.t) { for (let c = 0; c < CH; c++) out[c] = at(a, c); return; }
+  const u = ease(b.ease, (t - a.t) / (b.t - a.t));
+  for (let c = 0; c < CH; c++) { const va = at(a, c); out[c] = va + (at(b, c) - va) * u; }
+}
+
+const STAND = poseVec(poseById.get('pose_netral')!.joints);
+const SIT = poseVec(poseById.get('pose_duduk')!.joints);
+/** Pose dasar campuran berdiri (0) ↔ duduk (1). */
+export function basePose(sit: number, out: Float64Array): void {
+  for (let c = 0; c < CH; c++) out[c] = STAND[c]! + (SIT[c]! - STAND[c]!) * sit;
+}
+const standingBase: BaseResolver = (_t, out) => basePose(0, out);
+
+export interface AimSpan { arm: 'R' | 'L'; target: string; t0: number; t1: number; t2: number; t3: number }
+
+/**
+ * Bangun lintasan pose & root dari daftar gesture (gesture baru memotong yang lama di titik mulainya).
+ * `sitAt` (0..1) mematikan gerak root & gerak kaki gesture saat tokoh duduk.
+ */
+export function buildTracks(
+  gestures: CompiledActor['gestures'], base: BaseResolver = standingBase, sitAt: (t: number) => number = () => 0,
+): { pose: Key[]; root: RootKey[]; aims: AimSpan[] } {
+  let pose: Key[] = [{ t: 0, v: null, ease: 'linear', legs: false }];
+  let root: RootKey[] = [{ t: 0, v: new Float64Array(3), ease: 'linear' }];
+  const aims: AimSpan[] = [];
   const tmp = new Float64Array(CH);
+  const tmpBase = new Float64Array(CH);
   const tmpR = new Float64Array(3);
-  for (const g of gestures) {
+  gestures.forEach((g, gi) => {
     const def = gestureById.get(g.gesture);
-    if (!def) continue;
+    if (!def) return;
     const S = g.start;
-    sample(pose, S, tmp);
+    const seated = sitAt(S) > 0.5;
+    const legs = def.upperBodyOnly === false && !seated;
+    base(S, tmpBase);
+    samplePose(pose, S, tmpBase, tmp);
     pose = pose.filter((k) => k.t < S);
-    pose.push({ t: S, v: tmp.slice(), ease: 'linear' });
+    pose.push({ t: S, v: tmp.slice(), ease: 'linear', legs: false });
     let last: Float64Array = tmp.slice();
-    let lastAt = 0;
+    let lastAt = 0, firstAt = 0;
     for (const k of def.keys) {
       if (k.at <= 0) continue; // key awal = pose saat ini
       last = poseVec(poseById.get(k.pose)?.joints);
       lastAt = k.at;
-      pose.push({ t: S + k.at, v: last, ease: k.ease ?? 'inOut' });
+      if (!firstAt) firstAt = k.at;
+      pose.push({ t: S + k.at, v: last, ease: k.ease ?? 'inOut', legs });
     }
     const hold = def.hold === undefined ? 0.6 : def.hold;
+    const release = def.release ?? 0.45;
     if (hold !== null) {
       const tEnd = S + lastAt + hold;
-      pose.push({ t: tEnd, v: last, ease: 'linear' }, { t: tEnd + (def.release ?? 0.45), v: rest, ease: 'inOut' });
+      pose.push({ t: tEnd, v: last, ease: 'linear', legs }, { t: tEnd + release, v: null, ease: 'inOut', legs: false });
+    }
+    if (def.aim && g.target) {
+      const next = gestures[gi + 1]?.start ?? Infinity;
+      const t2 = Math.min(hold === null ? Infinity : S + lastAt + hold, next);
+      aims.push({ arm: def.aim, target: g.target, t0: S, t1: S + Math.max(0.1, firstAt), t2, t3: t2 === next ? next + 0.3 : t2 + release });
     }
 
-    sample(root, S, tmpR);
+    sampleRoot(root, S, tmpR);
     root = root.filter((k) => k.t < S);
     const cur = tmpR.slice();
     root.push({ t: S, v: cur.slice(), ease: 'linear' });
-    for (const m of def.root ?? []) {
+    if (!seated) for (const m of def.root ?? []) {
       root.push({ t: S + m.at, v: cur.slice(), ease: 'linear' });
       cur[0]! += m.move[0]; cur[1]! += m.move[1]; cur[2]! += m.move[2];
       root.push({ t: S + m.at + (m.dur ?? 0.3), v: cur.slice(), ease: m.ease ?? 'inOut' });
     }
-  }
-  return { pose, root };
+  });
+  return { pose, root, aims };
+}
+
+const smoothstep = (u: number) => { const c = Math.min(1, Math.max(0, u)); return c * c * (3 - 2 * c); };
+function aimWeight(a: AimSpan, t: number): number {
+  if (t < a.t0 || t >= a.t3) return 0;
+  if (t < a.t1) return smoothstep((t - a.t0) / (a.t1 - a.t0));
+  if (t < a.t2) return 1;
+  return 1 - smoothstep((t - a.t2) / (a.t3 - a.t2));
 }
 
 /** PRNG kecil & deterministik (mulberry32) dari string. */
@@ -136,11 +193,15 @@ export interface ActorMotionOptions {
   /** Pose mentah tanpa spring & lapisan idle (pembanding di lab). */
   raw?: boolean;
   look: LookResolver;
+  /** Posisi/jalan/duduk. Tanpa ini: berdiri diam di titik awal. */
+  loco?: Locomotion;
 }
 
 export class ActorMotion {
   private readonly pose: Key[];
-  private readonly root: Key[];
+  private readonly root: RootKey[];
+  private readonly aims: AimSpan[];
+  private readonly base = new Float64Array(CH);
   private readonly blinks: number[];
   private readonly phase: number[];
   private readonly omega = new Float64Array(NCH);
@@ -153,9 +214,11 @@ export class ActorMotion {
   private n = -1;
 
   constructor(private readonly actor: CompiledActor, private readonly opts: ActorMotionOptions) {
-    const tracks = buildTracks(actor.gestures);
+    const sitAt = (t: number) => opts.loco?.at(t).sit ?? 0;
+    const tracks = buildTracks(actor.gestures, (t, out) => basePose(sitAt(t), out), sitAt);
     this.pose = tracks.pose;
     this.root = tracks.root;
+    this.aims = tracks.aims;
     const rnd = seeded(actor.character);
     this.phase = Array.from({ length: 8 }, () => rnd() * Math.PI * 2);
     this.blinks = [];
@@ -187,10 +250,12 @@ export class ActorMotion {
   }
 
   private computeTarget(t: number): void {
-    sample(this.pose, t, this.tmpPose);
-    sample(this.root, t, this.tmpRoot);
+    basePose(this.opts.loco?.at(t).sit ?? 0, this.base);
+    samplePose(this.pose, t, this.base, this.tmpPose);
+    sampleRoot(this.root, t, this.tmpRoot);
     this.target.set(this.tmpPose, 0);
     this.target.set(this.tmpRoot, ROOT);
+    this.applyAim(t);
     if (this.opts.raw) return;
     const [yaw, pitch] = this.opts.look(this.lookTarget(t), t);
     // Badan & kepala hanya menoleh sebagian (sisanya oleh mata) agar wajah tetap menghadap kamera — "cheat" kartun.
@@ -202,6 +267,22 @@ export class ActorMotion {
     this.target[J.neck * 3]! += cp * 0.4;
     // Anggukan kecil mengikuti ritme bicara.
     this.target[J.head * 3]! += (this.talk(t) - 0.5) * 0.08;
+  }
+
+  /** Bidik lengan (menunjuk/menyodorkan) ke target: dada ikut berputar, lengan atas berputar & naik-turun. */
+  private applyAim(t: number): void {
+    for (const a of this.aims) {
+      const w = aimWeight(a, t);
+      if (w <= 0) continue;
+      const [yaw, pitch] = this.opts.look(a.target, t);
+      const turn = Math.max(-0.5, Math.min(0.5, yaw * 0.3)) * w;
+      this.target[J.chest * 3 + 1]! += turn;
+      const ua = J[a.arm === 'R' ? 'upperArmR' : 'upperArmL'] * 3;
+      const local = yaw - turn - this.target[J.spine * 3 + 1]!;
+      const z = a.arm === 'R' ? Math.max(-1.3, Math.min(0.45, local)) : Math.max(-0.45, Math.min(1.3, local));
+      this.target[ua]! += Math.max(-0.5, Math.min(0.7, pitch)) * 0.8 * w;
+      this.target[ua + 2]! += (z - this.target[ua + 2]!) * w;
+    }
   }
 
   private reset(): void {
@@ -268,21 +349,40 @@ export class ActorMotion {
     JOINTS.forEach((j, i) => { joints[j] = [this.x[i * 3]!, this.x[i * 3 + 1]!, this.x[i * 3 + 2]!]; });
     const root: [number, number, number] = [this.x[ROOT]!, this.x[ROOT + 1]!, this.x[ROOT + 2]!];
     let stretch = 1;
+    const loco = this.opts.loco?.at(t);
     if (!raw) {
       const ph = this.phase;
+      const standK = 1 - (loco?.sit ?? 0);
       const breath = Math.sin(2 * Math.PI * 0.26 * t + ph[0]!);
       joints.chest[0] += breath * 0.022;
       joints.shoulderL[2] += breath * 0.02;
       joints.shoulderR[2] -= breath * 0.02;
-      joints.hips[2] += Math.sin(2 * Math.PI * 0.17 * t + ph[1]!) * 0.02;
+      joints.hips[2] += Math.sin(2 * Math.PI * 0.17 * t + ph[1]!) * 0.02 * standK;
       joints.spine[2] -= Math.sin(2 * Math.PI * 0.17 * t + ph[1]!) * 0.015;
-      joints.hips[1] += Math.sin(2 * Math.PI * 0.11 * t + ph[2]!) * 0.025;
+      joints.hips[1] += Math.sin(2 * Math.PI * 0.11 * t + ph[2]!) * 0.025 * standK;
       joints.head[0] += (Math.sin(1.3 * t + ph[3]!) + Math.sin(2.1 * t + ph[4]!)) * 0.012;
       joints.head[1] += (Math.sin(0.9 * t + ph[5]!) + Math.sin(1.7 * t + ph[6]!)) * 0.015;
       joints.upperArmL[2] += breath * 0.015;
       joints.upperArmR[2] -= breath * 0.015;
       stretch = 1 + 0.035 * Math.tanh(speed / 8) + breath * 0.006;
     }
+    if (loco && loco.walk > 0) {
+      // Siklus jalan prosedural: fase dari jarak tempuh → kaki tidak "meluncur".
+      const w = loco.walk, s = Math.sin(loco.phase), c = Math.cos(loco.phase);
+      joints.upperLegL[0] += -s * 0.5 * w;
+      joints.upperLegR[0] += s * 0.5 * w;
+      joints.lowerLegL[0] += Math.max(0, c) * 0.75 * w;
+      joints.lowerLegR[0] += Math.max(0, -c) * 0.75 * w;
+      joints.footL[0] += -s * 0.2 * w;
+      joints.footR[0] += s * 0.2 * w;
+      joints.upperArmL[0] += s * 0.32 * w;
+      joints.upperArmR[0] += -s * 0.32 * w;
+      joints.hips[1] += s * 0.1 * w;
+      joints.chest[1] += -s * 0.08 * w;
+      joints.spine[0] += 0.06 * w;
+      root[1] += Math.abs(c) * 0.014 * w;
+    }
+    clampInPlace(joints);
     const [yaw, pitch] = raw ? [0, 0] : this.opts.look(this.lookTarget(t), t);
     const headYaw = joints.head[1] + joints.neck[1] + joints.chest[1];
     const headPitch = joints.head[0] + joints.neck[0];

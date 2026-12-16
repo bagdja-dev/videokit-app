@@ -14,6 +14,28 @@ export function facePoint(u: number, v: number, radius: number): Vector3 {
   return new Vector3(-radius * Math.cos(phi) * Math.sin(theta), radius * Math.cos(theta), radius * Math.sin(phi) * Math.sin(theta));
 }
 
+/** Parameter gambar mata/alis per ekspresi (piksel pada tekstur 512). */
+interface ExprLook {
+  eyeW: number; eyeH: number; pupil: number; pupilDX: number; pupilDY: number;
+  /** Kelopak atas turun (0..1) & kemiringan (+ = sisi dalam lebih rendah / marah, − = sisi luar / sedih). */
+  lid: number; lidTilt: number; cheek: boolean;
+  browY: number; browIn: number; browOut: number;
+  blush: number; sweat: boolean;
+}
+const BASE_LOOK: ExprLook = { eyeW: 1, eyeH: 1, pupil: 19, pupilDX: 0, pupilDY: 0, lid: 0, lidTilt: 0, cheek: false, browY: 0, browIn: 0, browOut: 0, blush: 0, sweat: false };
+export const EXPR_LOOK: Record<Expression, ExprLook> = {
+  netral: BASE_LOOK,
+  senang: { ...BASE_LOOK, cheek: true, blush: 0.35, browY: -4 },
+  sedih: { ...BASE_LOOK, lidTilt: -0.26, browIn: -16, browOut: 10, pupilDY: 4 },
+  marah: { ...BASE_LOOK, lidTilt: 0.4, browIn: 18, browOut: -8, pupil: 16 },
+  kaget: { ...BASE_LOOK, eyeW: 1.1, eyeH: 1.2, pupil: 12, browY: -18 },
+  bingung: { ...BASE_LOOK, pupilDX: -3, browIn: -4, browOut: 6 },
+  curiga: { ...BASE_LOOK, lid: 0.42, pupil: 16, browIn: 10, browOut: 0, pupilDX: 4 },
+  malu: { ...BASE_LOOK, lid: 0.18, blush: 0.6, pupilDY: 7, browIn: -10, browOut: 6, sweat: true },
+  panik: { ...BASE_LOOK, eyeW: 1.08, eyeH: 1.15, pupil: 9, browY: -12, browIn: -14, browOut: 8, sweat: true },
+  datar: { ...BASE_LOOK, lid: 0.5, pupil: 17, browY: 4 },
+};
+
 export interface FaceState { expression: Expression; mouth: Viseme; blink: number; gaze: [number, number] }
 
 export class FaceRig {
@@ -50,14 +72,24 @@ export class FaceRig {
     c.clearRect(0, 0, SIZE, SIZE);
     c.lineCap = 'round';
     c.lineJoin = 'round';
+    const L = EXPR_LOOK[expr];
     const eyeY = 228, eyeDX = 74;
-    const ry = expr === 'kaget' ? 50 : 42, rx = expr === 'kaget' ? 36 : 33;
-    const pupil = expr === 'kaget' ? 13 : 19;
+    const ry = 42 * L.eyeH, rx = 33 * L.eyeW;
+    const pupil = L.pupil;
 
-    // Pipi merona (senang / malu-malu).
-    if (expr === 'senang') {
-      c.fillStyle = 'rgba(240, 110, 110, 0.35)';
-      for (const sx of [-1, 1]) { c.beginPath(); c.ellipse(256 + sx * 118, 318, 34, 20, 0, 0, Math.PI * 2); c.fill(); }
+    // Pipi merona (senang / malu).
+    if (L.blush > 0) {
+      c.fillStyle = `rgba(240, 110, 110, ${L.blush})`;
+      for (const sx of [-1, 1]) { c.beginPath(); c.ellipse(256 + sx * 118, 318, 36, 20, 0, 0, Math.PI * 2); c.fill(); }
+    }
+    // Keringat (panik / malu).
+    if (L.sweat) {
+      c.fillStyle = '#8fd0ff';
+      c.strokeStyle = INK;
+      c.lineWidth = 4;
+      c.beginPath();
+      c.moveTo(392, 120); c.quadraticCurveTo(412, 160, 392, 172); c.quadraticCurveTo(372, 160, 392, 120);
+      c.fill(); c.stroke();
     }
 
     for (const side of [-1, 1] as const) {
@@ -69,33 +101,29 @@ export class FaceRig {
       c.fill();
       c.clip();
       // pupil mengikuti arah pandang (penonton melihat dari depan: gaze yaw + = kiri tokoh = kanan layar)
+      const px = ex + gx * 13 + L.pupilDX * side, py = eyeY + gy * 12 + 4 + L.pupilDY;
       c.fillStyle = INK;
       c.beginPath();
-      c.arc(ex + gx * 13, eyeY + gy * 12 + 4, pupil, 0, Math.PI * 2);
+      c.arc(px, py, pupil, 0, Math.PI * 2);
       c.fill();
       c.fillStyle = '#ffffff';
       c.beginPath();
-      c.arc(ex + gx * 13 - pupil * 0.35, eyeY + gy * 12 - pupil * 0.3, pupil * 0.32, 0, Math.PI * 2);
+      c.arc(px - pupil * 0.35, py - pupil * 0.34, pupil * 0.32, 0, Math.PI * 2);
       c.fill();
-      // kelopak: kedip, marah (miring ke dalam), sedih (turun ke luar), senang (pipi naik)
+      // Kelopak: kedip + kelopak atas ekspresi (miring ke dalam/luar) + pipi naik (senyum mata).
       c.fillStyle = this.skin;
       const top = eyeY - ry - 2, h = ry * 2 + 4;
-      if (blink > 0) c.fillRect(ex - rx - 2, top, rx * 2 + 4, h * blink);
-      if (expr === 'marah') {
+      const lid = Math.max(blink, L.lid);
+      if (lid > 0) c.fillRect(ex - rx - 2, top, rx * 2 + 4, h * lid);
+      if (L.lidTilt !== 0) {
+        const inner = L.lidTilt > 0 ? h * L.lidTilt : 0, outer = L.lidTilt < 0 ? -h * L.lidTilt : 0;
         c.beginPath();
         c.moveTo(ex - rx - 4, top); c.lineTo(ex + rx + 4, top);
-        c.lineTo(ex + rx + 4, top + (side < 0 ? h * 0.5 : h * 0.1));
-        c.lineTo(ex - rx - 4, top + (side < 0 ? h * 0.1 : h * 0.5));
+        c.lineTo(ex + rx + 4, top + h * lid + (side < 0 ? inner : outer));
+        c.lineTo(ex - rx - 4, top + h * lid + (side < 0 ? outer : inner));
         c.fill();
       }
-      if (expr === 'sedih') {
-        c.beginPath();
-        c.moveTo(ex - rx - 4, top); c.lineTo(ex + rx + 4, top);
-        c.lineTo(ex + rx + 4, top + (side < 0 ? h * 0.12 : h * 0.38));
-        c.lineTo(ex - rx - 4, top + (side < 0 ? h * 0.38 : h * 0.12));
-        c.fill();
-      }
-      if (expr === 'senang') { c.beginPath(); c.ellipse(ex, eyeY + ry * 1.25, rx * 1.6, ry * 0.85, 0, 0, Math.PI * 2); c.fill(); }
+      if (L.cheek) { c.beginPath(); c.ellipse(ex, eyeY + ry * 1.25, rx * 1.6, ry * 0.85, 0, 0, Math.PI * 2); c.fill(); }
       c.restore();
       // garis tepi mata
       c.strokeStyle = INK;
@@ -107,15 +135,30 @@ export class FaceRig {
         c.beginPath(); c.moveTo(ex - rx, eyeY + 4); c.quadraticCurveTo(ex, eyeY + 16, ex + rx, eyeY + 4); c.stroke();
       }
 
-      // alis
+      // alis: inner/outer = turun (+) / naik (−) dalam piksel; bingung = satu alis naik.
       c.lineWidth = 13;
-      const by = eyeY - ry - (expr === 'kaget' ? 40 : 22);
-      const inner = expr === 'marah' ? 18 : expr === 'sedih' ? -16 : 0;
-      const outer = expr === 'marah' ? -8 : expr === 'sedih' ? 10 : 0;
+      const lift = L.browY + (expr === 'bingung' && side > 0 ? -18 : 0);
+      const by = eyeY - ry - 22 + lift;
       c.beginPath();
-      c.moveTo(ex - side * 36, by + inner);
-      c.quadraticCurveTo(ex, by - 8 + (inner + outer) / 2, ex + side * 38, by + outer);
+      c.moveTo(ex - side * 36, by + L.browIn);
+      c.quadraticCurveTo(ex, by - 8 + (L.browIn + L.browOut) / 2, ex + side * 38, by + L.browOut);
       c.stroke();
+    }
+
+    if (expr === 'marah') {
+      // urat kesal di dahi
+      c.strokeStyle = '#c0392b';
+      c.lineWidth = 7;
+      const x = 150, y = 112;
+      for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
+        c.beginPath(); c.moveTo(x + dx * 6, y + dy * 6); c.quadraticCurveTo(x + dx * 10, y + dy * 10, x + dx * 22, y + dy * 6); c.stroke();
+      }
+    }
+    if (expr === 'panik' || expr === 'sedih') {
+      // garis bayangan di bawah mata
+      c.strokeStyle = 'rgba(42,27,31,0.35)';
+      c.lineWidth = 4;
+      for (const sx of [-1, 1]) { c.beginPath(); c.moveTo(256 + sx * 54, eyeY + ry + 14); c.quadraticCurveTo(256 + sx * 74, eyeY + ry + 22, 256 + sx * 94, eyeY + ry + 14); c.stroke(); }
     }
 
     this.drawMouth(mouth, expr);
@@ -126,8 +169,18 @@ export class FaceRig {
     const mx = 256, my = 366;
     c.strokeStyle = INK;
     c.lineWidth = 7;
-    if (this.facialHair !== 'tidak_ada') {
-      const thick = this.facialHair === 'kumis_tebal';
+    const fh = this.facialHair;
+    if (fh === 'jenggot' || fh === 'brewok') {
+      c.fillStyle = '#2b1b14';
+      c.globalAlpha = fh === 'brewok' ? 0.85 : 1;
+      c.beginPath();
+      if (fh === 'brewok') { c.moveTo(118, 300); c.quadraticCurveTo(140, 470, 256, 482); c.quadraticCurveTo(372, 470, 394, 300); c.quadraticCurveTo(320, 420, 256, 420); c.quadraticCurveTo(192, 420, 118, 300); }
+      else c.ellipse(mx, 440, 44, 34, 0, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 1;
+    }
+    if (fh === 'kumis' || fh === 'kumis_tebal' || fh === 'brewok') {
+      const thick = fh !== 'kumis';
       c.fillStyle = '#2b1b14';
       for (const sx of [-1, 1]) {
         c.beginPath();
@@ -148,19 +201,43 @@ export class FaceRig {
       }
       c.stroke();
     };
+    // Bicara: ukuran viseme sedikit dipengaruhi ekspresi (senang lebih lebar, sedih lebih sempit).
+    const k = expr === 'senang' ? 1.12 : expr === 'sedih' || expr === 'malu' ? 0.85 : 1;
     switch (m) {
-      case 'A': return open(66, 52);
-      case 'O': return open(42, 46);
-      case 'U': return open(28, 28);
-      case 'E': return open(64, 28);
-      case 'I': return open(78, 18);
+      case 'A': return open(66 * k, 52);
+      case 'O': return open(42 * k, 46);
+      case 'U': return open(28 * k, 28);
+      case 'E': return open(64 * k, 28);
+      case 'I': return open(78 * k, 18);
       default: break;
     }
     c.beginPath();
-    if (expr === 'senang') { c.moveTo(mx - 40, my - 8); c.quadraticCurveTo(mx, my + 30, mx + 40, my - 8); c.stroke(); }
-    else if (expr === 'kaget') open(30, 36);
-    else if (expr === 'marah' || expr === 'sedih') { c.moveTo(mx - 32, my + 10); c.quadraticCurveTo(mx, my - 12, mx + 32, my + 10); c.stroke(); }
-    else { c.moveTo(mx - 26, my); c.quadraticCurveTo(mx, my + 6, mx + 26, my); c.stroke(); }
+    switch (expr) {
+      case 'senang': // senyum lebar, gigi terlihat
+        c.fillStyle = '#5a1f26';
+        c.moveTo(mx - 44, my - 10); c.quadraticCurveTo(mx, my + 44, mx + 44, my - 10); c.closePath(); c.fill(); c.stroke();
+        c.fillStyle = '#ffffff';
+        c.fillRect(mx - 30, my - 8, 60, 9);
+        return;
+      case 'kaget': return open(30, 36);
+      case 'panik': // mulut bergelombang
+        c.moveTo(mx - 34, my + 4);
+        for (let i = 1; i <= 6; i++) c.lineTo(mx - 34 + i * 11.3, my + (i % 2 ? -6 : 6));
+        c.stroke();
+        return;
+      case 'marah': case 'sedih':
+        c.moveTo(mx - 32, my + 10); c.quadraticCurveTo(mx, my - 12, mx + 32, my + 10); c.stroke(); return;
+      case 'curiga': // senyum miring
+        c.moveTo(mx - 26, my + 4); c.quadraticCurveTo(mx + 4, my + 6, mx + 30, my - 8); c.stroke(); return;
+      case 'bingung':
+        c.moveTo(mx - 24, my + 4); c.quadraticCurveTo(mx - 6, my - 6, mx + 6, my + 2); c.quadraticCurveTo(mx + 16, my + 8, mx + 24, my - 2); c.stroke(); return;
+      case 'malu':
+        c.moveTo(mx - 16, my); c.quadraticCurveTo(mx, my + 8, mx + 16, my); c.stroke(); return;
+      case 'datar':
+        c.moveTo(mx - 28, my + 2); c.lineTo(mx + 28, my + 2); c.stroke(); return;
+      default:
+        c.moveTo(mx - 26, my); c.quadraticCurveTo(mx, my + 8, mx + 26, my); c.stroke();
+    }
   }
 
   dispose(): void {

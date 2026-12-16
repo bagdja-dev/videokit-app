@@ -1,5 +1,6 @@
 // Kit Studio Animasi (plan/videokit/animation-studio/overview.md §4–§5). Tipe data murni: dipakai pratinjau (main
 // thread), render (compositor worker), dan uji unit. Tidak boleh bergantung pada DOM atau three.js.
+// Skema validasi (zod) yang sepadan ada di schema.ts — ubah keduanya bersamaan.
 
 export const JOINTS = [
   'hips', 'spine', 'chest', 'neck', 'head',
@@ -28,7 +29,8 @@ export interface Pose {
   joints: JointRotations;
 }
 
-export type Ease = 'linear' | 'in' | 'out' | 'inOut' | 'snap' | 'hold';
+export const EASES = ['linear', 'in', 'out', 'inOut', 'snap', 'hold'] as const;
+export type Ease = (typeof EASES)[number];
 
 export interface GestureKey {
   /** Detik sejak gesture dimulai. */
@@ -41,6 +43,7 @@ export interface GestureKey {
 export interface Gesture {
   id: string;
   description: string;
+  tags?: string[];
   keys: GestureKey[];
   /** Gerak badan relatif arah hadap tokoh (meter, kumulatif — tokoh tetap di posisi baru). */
   root?: { at: number; move: Vec3; dur?: number; ease?: Ease }[];
@@ -48,9 +51,13 @@ export interface Gesture {
   hold?: number | null;
   /** Lama kembali ke pose dasar (detik). Default 0.45. */
   release?: number;
+  /** Lengan yang diarahkan ke `target` beat (menunjuk / menyodorkan). */
+  aim?: 'R' | 'L';
+  /** Hanya tubuh atas — kaki tetap mengikuti pose dasar (berdiri/duduk). Default true. */
+  upperBodyOnly?: boolean;
 }
 
-export const EXPRESSIONS = ['netral', 'senang', 'kaget', 'marah', 'sedih'] as const;
+export const EXPRESSIONS = ['netral', 'senang', 'sedih', 'marah', 'kaget', 'bingung', 'curiga', 'malu', 'panik', 'datar'] as const;
 export type Expression = (typeof EXPRESSIONS)[number];
 
 /** Bentuk mulut lip-sync. `-` = tertutup. */
@@ -59,30 +66,48 @@ export type Viseme = (typeof VISEMES)[number];
 
 export type StyleId = 'toy' | 'flat';
 
-export type HairStyle = 'pendek' | 'botak_samping' | 'bob';
-export type Accessory = 'peci' | 'kacamata' | 'dasi' | 'id_card';
-export type FacialHair = 'tidak_ada' | 'kumis' | 'kumis_tebal';
+export const HAIR_STYLES = ['pendek', 'cepak', 'belah_samping', 'botak', 'botak_samping', 'bob', 'panjang', 'kuncir', 'jilbab'] as const;
+export type HairStyle = (typeof HAIR_STYLES)[number];
+export const FACIAL_HAIR = ['tidak_ada', 'kumis', 'kumis_tebal', 'jenggot', 'brewok'] as const;
+export type FacialHair = (typeof FACIAL_HAIR)[number];
+export const TOPS = ['jas', 'blazer', 'kemeja', 'batik', 'seragam', 'kaos'] as const;
+export type Top = (typeof TOPS)[number];
+export const BOTTOMS = ['celana', 'rok', 'rok_panjang', 'celana_pendek'] as const;
+export type Bottom = (typeof BOTTOMS)[number];
+export const SHOES = ['pantofel', 'sepatu_kets', 'sandal'] as const;
+export type Shoes = (typeof SHOES)[number];
+export const ACCESSORIES = ['peci', 'kacamata', 'kacamata_hitam', 'dasi', 'id_card', 'jam_tangan', 'pulpen_saku', 'headset'] as const;
+export type Accessory = (typeof ACCESSORIES)[number];
+export const BUILDS = ['kurus', 'sedang', 'gemuk'] as const;
 
 export interface CharacterSpec {
   id: string;
   name: string;
-  body: { build: 'kurus' | 'sedang' | 'gemuk'; height: number; skin: string };
+  body: { build: (typeof BUILDS)[number]; height: number; skin: string };
   head: { hair: HairStyle; hairColor: string; facialHair?: FacialHair };
-  outfit: { top: 'jas' | 'kemeja' | 'blazer'; topColor: string; shirtColor?: string; bottomColor: string; shoeColor: string };
+  outfit: {
+    top: Top; topColor: string; shirtColor?: string;
+    bottom?: Bottom; bottomColor: string;
+    shoes?: Shoes; shoeColor: string;
+  };
   accessories?: Accessory[];
   /** Untuk sutradara AI (F2), tidak memengaruhi tampilan. */
   personality?: string;
 }
 
-export type CameraPreset = 'wide' | 'medium' | 'closeup';
-export type CameraMotion = 'static' | 'slow_zoom_in' | 'slow_zoom_out' | 'shake';
+export const CAMERA_PRESETS = ['wide', 'medium', 'closeup', 'extreme_closeup', 'top_down', 'low_angle', 'over_shoulder'] as const;
+export type CameraPreset = (typeof CAMERA_PRESETS)[number];
+export const CAMERA_MOTIONS = ['static', 'slow_zoom_in', 'slow_zoom_out', 'pan', 'shake', 'whip_to', 'orbit'] as const;
+export type CameraMotion = (typeof CAMERA_MOTIONS)[number];
 
 export interface CameraSpec {
   preset: CameraPreset;
-  /** Id tokoh yang dibingkai (medium/closeup). wide = seluruh panggung. */
+  /** Id tokoh yang dibingkai. wide/top_down tanpa target = seluruh tokoh di scene. */
   target?: string;
+  /** over_shoulder: tokoh yang bahunya di depan kamera. */
+  from?: string;
   motion?: CameraMotion;
-  /** 0..1, untuk shake. */
+  /** 0..1, untuk shake / pan. */
   intensity?: number;
 }
 
@@ -90,9 +115,13 @@ export interface ActorPlacement {
   character: string;
   /** Nama titik muncul dari lokasi. */
   spawn: string;
+  /** Duduk hanya di titik muncul yang punya kursi. */
+  pose?: 'berdiri' | 'duduk';
   expression?: Expression;
   /** Menghadap tokoh lain (id) atau 'kamera'. Default: lawan bicara bila hanya berdua. */
   facing?: string;
+  /** Barang di tangan sejak awal scene. */
+  holding?: { R?: string; L?: string };
 }
 
 export interface BeatGesture {
@@ -101,6 +130,8 @@ export interface BeatGesture {
   at: number;
   /** Default: pembicara. */
   actor?: string;
+  /** Untuk gesture ber-`aim`: tokoh, 'kamera', atau barang di lokasi. */
+  target?: string;
 }
 
 export interface Reaction {
@@ -108,7 +139,14 @@ export interface Reaction {
   at: number;
   expression?: Expression;
   gesture?: string;
+  target?: string;
 }
+
+/** Pindah ke titik lain dengan berjalan. */
+export interface Move { actor?: string; at: number; to: string; speed?: number }
+/** Ganti barang di tangan (null = lepas). */
+export interface ItemChange { actor?: string; at: number; hand: 'R' | 'L'; item: string | null }
+export interface SfxCue { id: string; at: number; volume?: number }
 
 export interface BeatSpec {
   speaker: string;
@@ -126,8 +164,15 @@ export interface BeatSpec {
   /** Kamera khusus beat ini (cut), kembali ke kamera scene setelahnya. */
   camera?: CameraSpec;
   reactions?: Reaction[];
+  moves?: Move[];
+  items?: ItemChange[];
+  sfx?: SfxCue[];
+  /** Geser awal beat (ms) dari editor tanpa mengubah durasi audio. */
+  offsetMs?: number;
   gapAfterMs?: number;
 }
+
+export interface OverlaySpec { headline?: string; subtext?: string; tag?: string }
 
 export interface SceneSpec {
   id: string;
@@ -135,7 +180,36 @@ export interface SceneSpec {
   camera: CameraSpec;
   actors: ActorPlacement[];
   beats: BeatSpec[];
+  overlay?: OverlaySpec;
   padAfterMs?: number;
+}
+
+/** Lokasi sebagai data (overview §4.3). Lokasi bawaan kit memakai format yang sama. */
+export interface PropPlacement {
+  prop: string;
+  /** [x, z] di lantai, atau [x, y, z]. */
+  at: readonly [number, number] | readonly [number, number, number];
+  /** Derajat, rotasi sumbu Y. */
+  rot?: number;
+  scale?: number;
+  color?: string;
+  /** Nama titik duduk (kursi) — tokoh bisa `duduk` di sini. */
+  seat?: string;
+}
+
+export interface EnvironmentSpec {
+  id: string;
+  description: string;
+  room: {
+    width: number; depth: number; height?: number;
+    wallColor: string; trimColor?: string;
+    floor: 'kayu' | 'keramik' | 'karpet' | 'vinil';
+    floorColor?: string;
+    rug?: { color: string; at: readonly [number, number]; size: readonly [number, number] };
+  };
+  props: PropPlacement[];
+  spawns: Record<string, readonly [number, number]>;
+  lighting: string;
 }
 
 export interface AnimEpisode {
@@ -143,9 +217,13 @@ export interface AnimEpisode {
   kitVersion: string;
   meta: { title: string; fps: number };
   style: StyleId;
-  /** F0: spesifikasi tokoh disematkan. F2+: rujukan ke pemeran milik akun. */
+  /** F0/F1: spesifikasi tokoh disematkan. F2+: rujukan ke pemeran milik akun. */
   characters: Record<string, CharacterSpec>;
+  /** Lokasi kustom (milik akun / buatan AI). Lokasi bawaan kit dirujuk lewat id saja. */
+  environments?: Record<string, EnvironmentSpec>;
   scenes: SceneSpec[];
+  /** Musik latar sepanjang episode (id dari pustaka audio kit). */
+  bgm?: { id: string; volume?: number };
   /** Untuk uji pembanding di lab: matikan solver (pose mentah, tanpa spring/idle). */
   debug?: { rawMotion?: boolean };
 }

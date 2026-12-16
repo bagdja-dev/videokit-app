@@ -1,8 +1,11 @@
 .title { margin: 0 0 4px; color: var(--vk-primary); }
 .h2 { margin: 0 0 8px; font-size: 17px; }
 .grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 400px) minmax(0, 1fr); margin-top: 16px; align-items: start; }
-.stage { padding: 8px; }
-.preview { display: block; width: 100%; height: auto; aspect-ratio: 9 / 16; max-height: 76vh; object-fit: contain; border-radius: 8px; background: #1a1416; }
+/* Pratinjau menempel di bawah header saat panel kanan di-scroll (pola sama dg avatar-record & editor subtitle). */
+.stage { padding: 8px; position: sticky; top: 72px; }
+.preview { display: block; width: 100%; height: auto; aspect-ratio: 9 / 16; max-height: calc(100vh - 160px); object-fit: contain; border-radius: 8px; background: #1a1416; }
+.canvasWrap { position: relative; }
+.overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; border-radius: 8px; }
 .transport { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .scrub { flex: 1; min-width: 0; accent-color: var(--vk-primary); }
 .side { display: grid; gap: 16px; }
@@ -19,4 +22,4 @@
 .result { display: grid; gap: 8px; margin-top: 12px; }
 .mono { font: 13px/1.5 ui-monospace, monospace; word-break: break-word; }
 .log { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
-@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } .preview { max-height: 70vh; } }
+@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } .stage { position: static; } .preview { max-height: 70vh; } }
