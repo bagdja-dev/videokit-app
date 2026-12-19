@@ -16,7 +16,7 @@ import { formatIssues, type Issue, validateEpisode } from '@/core/anim/schema';
 import type { AnimEpisode, BeatAudio, BeatSpec, CharacterSpec, StyleId, TtsVoiceSpec, VoiceSpec } from '@/core/anim/types';
 import { NARRATOR } from '@/core/anim/types';
 import {
-  autoVoiceJobs, beatVoiceStatus, speakerVoice, VOICE_STATUS_LABEL, voiceJob, voiceSummary, type BeatVoiceStatus, type VoiceDefaults,
+  autoVoiceJobs, beatVoiceLabel, beatVoiceStatus, speakerVoice, VOICE_STATUS_LABEL, voiceJob, voiceSummary, type BeatVoiceStatus, type VoiceDefaults,
 } from '@/core/anim/voice';
 import {
   animLlm, animLlmModels, animUsage, createAnimDocument, deleteAnimDocument, listAnimDocuments, getAnimDocument, listVoices, updateAnimDocument,
@@ -25,6 +25,9 @@ import {
 import { useAnimPreview, PREVIEW_SIZE, type RenderResult } from '@/features/anim-studio/preview';
 import { acceptSpoken, recordBeat, runVoiceJob, type ScriptCheck } from '@/features/anim-studio/voice-runner';
 import { beatCamera, setBeatCamera } from '@/core/anim/editor';
+import { castUsage, dropCharacter, MAX_CAST, putCharacter, removeBlocker } from '@/core/anim/cast';
+import BeatAudioButton from '@/features/anim-studio/BeatAudioButton';
+import CharacterForm from '@/features/anim-studio/CharacterForm';
 import BeatInspector, { type InspectorTab } from '@/features/anim-studio/BeatInspector';
 import BeatRecorder from './BeatRecorder';
 import styles from './anim-director.module.css';
@@ -112,6 +115,9 @@ export default function DirectorLab() {
   const [cast, setCast] = useState<Record<string, CharacterSpec>>(() => structuredClone(F1_CHARACTERS));
   const [idea, setIdea] = useState('Dimas mau mengurus surat pindah di kelurahan, tapi setiap petugas menyuruhnya ke meja lain.');
   const [targetSeconds, setTargetSeconds] = useState(40);
+  /** Form pemeran: 'baru' = tambah, id = ubah tokoh itu. */
+  const [castForm, setCastForm] = useState<string | null>(null);
+  const [castNote, setCastNote] = useState<{ id: string; text: string } | null>(null);
   const [script, setScript] = useState<AnimScript | null>(null);
   const [episode, setEpisode] = useState<AnimEpisode | null>(null);
   const [episodeId, setEpisodeId] = useState<string | null>(null);
@@ -125,7 +131,6 @@ export default function DirectorLab() {
   const [voices, setVoices] = useState<VoiceListResponseDto | null>(null);
   const [models, setModels] = useState<AnimLlmModelsResponseDto | null>(null);
   const [usage, setUsage] = useState<AnimUsageResponseDto | null>(null);
-  const [recording, setRecording] = useState<BeatRef | null>(null);
   const [checks, setChecks] = useState<Record<string, ScriptCheck>>({});
   const [reviseIdx, setReviseIdx] = useState(0);
   const [instruction, setInstruction] = useState('');
@@ -138,7 +143,7 @@ export default function DirectorLab() {
   const [manualAnswer, setManualAnswer] = useState('');
   const [copied, setCopied] = useState<string | null>(null);
   const [inspect, setInspect] = useState<BeatRef | null>(null);
-  const [inspectTab, setInspectTab] = useState<InspectorTab>('kamera');
+  const [inspectTab, setInspectTab] = useState<InspectorTab>('suara');
   const drag = useRef<{ x: number; y: number; dx: number; dy: number; zoom: number; raf: number } | null>(null);
   const manualRef = useRef<HTMLDivElement>(null);
   const manualWait = useRef<{ resolve: (r: LlmReply) => void; reject: (e: Error) => void } | null>(null);
@@ -242,22 +247,36 @@ export default function DirectorLab() {
     const b = episode.scenes[ref.scene]!.beats[ref.beat]!;
     const job = voiceJob(episode, b, d, { allowTemp: true });
     if (!job) { say('Suara beat ini sudah terbaru'); return; }
-    if (job.kind === 'record') { setRecording(ref); return; }
+    if (job.kind === 'record') { setInspect(ref); setInspectTab('suara'); return; }
     const audio = await task('Buat suara beat', () => runVoiceJob(job, b, episode.meta.fps));
     if (audio) setBeatAudio(ref, b.line, audio);
   }, [episode, d, say, task, setBeatAudio]);
 
-  const saveTake = useCallback(async (ref: BeatRef, wav: ArrayBuffer) => {
+  /** convert = false: voice over suara asli (rekaman/unggahan dipakai apa adanya). */
+  /** Buang suara asli beat: kembali ke TTS (narator/tokoh tts) atau suara sementara (tokoh vc). */
+  const dropOriginal = useCallback(async (ref: BeatRef) => {
+    if (!episode) return;
+    const b = episode.scenes[ref.scene]!.beats[ref.beat]!;
+    const bare: BeatSpec = { ...b };
+    delete bare.audio;
+    const job = voiceJob(episode, bare, d, { allowTemp: true });
+    if (!job || job.kind === 'record') { setBeatAudio(ref, b.line, undefined); return; }
+    const audio = await task('Kembali ke suara bawaan', () => runVoiceJob(job, bare, episode.meta.fps));
+    if (audio) setBeatAudio(ref, b.line, audio);
+  }, [episode, d, task, setBeatAudio]);
+
+  const saveTake = useCallback(async (ref: BeatRef, wav: ArrayBuffer, convert: boolean) => {
     if (!episode) return;
     const b = episode.scenes[ref.scene]!.beats[ref.beat]!;
     const v = speakerVoice(episode, b.speaker, d);
-    if (v.mode !== 'vc') return;
-    const r = await task('Konversi rekaman', () => recordBeat(wav, b, v, { fps: episode.meta.fps, language: episode.meta.language }));
+    if (convert && v.mode !== 'vc') return;
+    const voice = convert && v.mode === 'vc' ? v : null;
+    const r = await task(voice ? 'Konversi rekaman' : 'Simpan suara asli', () => recordBeat(wav, b, voice, { fps: episode.meta.fps, language: episode.meta.language }));
     if (!r) return;
     setBeatAudio(ref, b.line, r.audio);
     setChecks((c) => ({ ...c, [`${ref.scene}.${ref.beat}`]: r.check }));
-    setRecording(null);
-    say(r.check.mismatch ? `Rekaman beda dengan naskah: "${r.check.spoken}"` : 'Rekaman tersimpan dan dikonversi');
+    // Perekam tetap terbuka: hasil konversi bisa langsung didengar dan dibandingkan dengan rekaman asli.
+    say(r.check.mismatch ? `Rekaman beda dengan naskah: "${r.check.spoken}"` : voice ? 'Rekaman tersimpan dan dikonversi' : 'Suara asli tersimpan');
   }, [episode, d, say, task, setBeatAudio]);
 
   // ── Sutradara ────────────────────────────────────────────────────────────────────────────────────────────
@@ -384,7 +403,6 @@ export default function DirectorLab() {
     setResult(null);
     setInspect(null);
     setProposal(null);
-    setRecording(null);
     setChecks({});
   };
 
@@ -440,10 +458,31 @@ export default function DirectorLab() {
   // ── Tampilan ─────────────────────────────────────────────────────────────────────────────────────────────
 
   const summary = useMemo(() => (episode ? voiceSummary(episode, d) : null), [episode, d]);
-  const recBeat = recording && episode ? episode.scenes[recording.scene]?.beats[recording.beat] : undefined;
   const setCharVoice = (id: string, voice: VoiceSpec | undefined) => {
     setCast((c) => ({ ...c, [id]: { ...c[id]!, voice } }));
     setEpisode((ep) => (ep?.characters[id] ? { ...ep, characters: { ...ep.characters, [id]: { ...ep.characters[id]!, voice } } } : ep));
+  };
+  const castTemplates = useMemo(() => {
+    const all = [...Object.values(cast), ...Object.values(F1_CHARACTERS)];
+    return all.filter((c, i) => all.findIndex((x) => x.id === c.id) === i);
+  }, [cast]);
+  const saveCharacter = (ch: CharacterSpec) => {
+    const next = putCharacter(cast, episode, ch);
+    setCast(next.cast);
+    if (next.episode) setEpisode(next.episode);
+    say(`${castForm === 'baru' ? 'Pemeran ditambah' : 'Pemeran diubah'}: ${ch.name}`);
+    setCastForm(null);
+  };
+  const removeCharacter = (ch: CharacterSpec) => {
+    const blocker = removeBlocker(ch.id, cast, castUsage(ch.id, script, episode));
+    if (blocker) { setCastNote({ id: ch.id, text: blocker }); return; }
+    if (!window.confirm(`Hapus ${ch.name} dari pemeran?`)) return;
+    const next = dropCharacter(cast, episode, ch.id);
+    setCast(next.cast);
+    if (next.episode) setEpisode(next.episode);
+    setCastNote(null);
+    if (castForm === ch.id) setCastForm(null);
+    say(`Pemeran dihapus: ${ch.name}`);
   };
   const setDefaults = (patch: Partial<VoiceDefaults>) => setSettings((s) => ({ ...s, defaults: { ...s.defaults, ...patch } }));
   const setNarrator = (patch: Partial<TtsVoiceSpec>) => {
@@ -626,14 +665,34 @@ export default function DirectorLab() {
           </section>
 
           <section className="vk-card">
-            <h2 className={styles.h2}>2. Pemeran &amp; suara</h2>
+            <div className={styles.castHead}>
+              <h2 className={styles.h2}>2. Pemeran &amp; suara <span className="vk-muted">({Object.keys(cast).length})</span></h2>
+              <button className="vk-btn vk-btn-ghost" disabled={!!busy || castForm !== null || Object.keys(cast).length >= MAX_CAST}
+                title={Object.keys(cast).length >= MAX_CAST ? `Maksimal ${MAX_CAST} pemeran` : undefined}
+                onClick={() => { setCastForm('baru'); setCastNote(null); }}>+ Tambah pemeran</button>
+            </div>
+            <p className="vk-muted">Jumlah pemeran bebas (1–{MAX_CAST}); sutradara AI memakai semua pemeran di sini, tiap scene 1–4 tokoh. Ubah pemeran sebelum menulis naskah.</p>
+            {castForm === 'baru' && (
+              <CharacterForm templates={castTemplates} takenIds={Object.keys(cast)} onSave={saveCharacter} onCancel={() => setCastForm(null)} />
+            )}
             <ul className={styles.cast}>
               {Object.values(cast).map((c) => {
                 const v = c.voice;
                 const target = v?.mode === 'vc' ? (v.voiceRef ? `own:${v.voiceRef}` : v.character ? `lib:${v.character}` : '') : '';
                 return (
                   <li key={c.id}>
-                    <strong>{c.name}</strong> <span className="vk-muted">{c.personality}</span>
+                    <div className={styles.castName}>
+                      <strong>{c.name}</strong> <span className="vk-muted">{c.personality}</span>
+                      <span className={styles.castActions}>
+                        <button className="vk-btn vk-btn-ghost" disabled={!!busy || castForm !== null}
+                          onClick={() => { setCastForm(c.id); setCastNote(null); }} aria-label={`Ubah ${c.name}`}>Ubah</button>
+                        <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => removeCharacter(c)} aria-label={`Hapus ${c.name}`}>Hapus</button>
+                      </span>
+                    </div>
+                    {castNote?.id === c.id && <p className={styles.warn} role="status">{castNote.text}</p>}
+                    {castForm === c.id && (
+                      <CharacterForm editing={c} templates={castTemplates} takenIds={Object.keys(cast)} onSave={saveCharacter} onCancel={() => setCastForm(null)} />
+                    )}
                     <div className={styles.row}>
                       <select aria-label={`Mode suara ${c.name}`} value={v?.mode ?? 'vc'} onChange={(e) => setCharVoice(c.id, e.target.value === 'tts' ? { mode: 'tts', model: d.narrator.model, voice: d.temp.voice } : { mode: 'vc', model: d.vcModel })}>
                         <option value="vc">Act as character (VC)</option><option value="tts">TTS</option>
@@ -700,7 +759,7 @@ export default function DirectorLab() {
           {episode && (
             <section className="vk-card">
               <h2 className={styles.h2}>4. Beat: suara, kamera, aktor, gerak</h2>
-              <p className="vk-muted">Klik kalimat untuk membuka pengaturan beat (kamera, posisi & arah hadap tokoh, gesture). Bagian yang diatur manual dikunci 🔒 dari revisi sutradara.</p>
+              <p className="vk-muted">Klik kalimat untuk membuka pengaturan beat: suara (rekam / buat ulang), kamera, posisi & putar tokoh, gesture. Bagian yang diatur manual dikunci 🔒 dari revisi sutradara.</p>
               {summary && (
                 <p className="vk-muted">
                   {(Object.keys(summary) as BeatVoiceStatus[]).filter((k) => summary[k]).map((k) => `${VOICE_STATUS_LABEL[k]} ${summary[k]}`).join(' · ')}
@@ -709,17 +768,6 @@ export default function DirectorLab() {
               <div className={styles.row}>
                 <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => void runAutoVoices(episode)}>Lengkapi suara otomatis</button>
               </div>
-              {recording && recBeat && (
-                <BeatRecorder
-                  key={`${recording.scene}.${recording.beat}`}
-                  beat={recBeat}
-                  speakerName={speakerName(recBeat.speaker)}
-                  guideMs={typeof recBeat.audio === 'object' ? recBeat.audio.durationMs : estimateSpeechMs(recBeat.line)}
-                  busy={!!busy}
-                  onSave={(wav) => void saveTake(recording, wav)}
-                  onClose={() => setRecording(null)}
-                />
-              )}
               <ol className={styles.beats}>
                 {episode.scenes.map((s, si) => (
                   <li key={s.id}>
@@ -738,22 +786,63 @@ export default function DirectorLab() {
                             }}>
                               <strong>{speakerName(b.speaker)}:</strong> {b.line}
                             </button>
-                            <span className={`${styles.badge} ${styles[status]}`}>{VOICE_STATUS_LABEL[status]}</span>
-                            {vc && <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => setRecording({ scene: si, beat: bi })} aria-label={`Rekam kalimat ${speakerName(b.speaker)}`}>🎙</button>}
-                            <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => void redoBeat({ scene: si, beat: bi })} aria-label="Buat ulang suara">↻</button>
-                            {check?.mismatch && (
-                              <div className={styles.warn}>
-                                Terdengar: “{check.spoken}”
-                                <button className="vk-btn vk-btn-ghost" onClick={() => {
-                                  const nb = acceptSpoken(b, check.spoken);
-                                  setBeatAudio({ scene: si, beat: bi }, b.line, typeof nb.audio === 'object' ? nb.audio : undefined, { line: nb.line });
-                                  setChecks((c) => { const n = { ...c }; delete n[`${si}.${bi}`]; return n; });
-                                }}>Pakai kalimat yang diucapkan</button>
-                                <button className="vk-btn vk-btn-ghost" onClick={() => setRecording({ scene: si, beat: bi })}>Rekam ulang</button>
-                              </div>
-                            )}
+                            <span className={`${styles.badge} ${styles[status]}`}>{beatVoiceLabel(status, b)}</span>
+                            {typeof b.audio === 'object' && <BeatAudioButton audio={b.audio} label={`Putar suara ${speakerName(b.speaker)}`} onError={say} />}
+                            {vc && <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => {
+                              if (cb) preview.seek(cb.startMs + 1);
+                              setInspect({ scene: si, beat: bi }); setInspectTab('suara');
+                            }} aria-label={`Rekam kalimat ${speakerName(b.speaker)}`}>🎙</button>}
+                            {check?.mismatch && !(inspect?.scene === si && inspect.beat === bi) && <span className={`${styles.badge} ${styles.stale}`}>cek naskah</span>}
                             {inspect?.scene === si && inspect.beat === bi && (
                               <BeatInspector
+                                voice={(
+                                  <div className={styles.voiceTab}>
+                                    <p className="vk-muted">
+                                      {vc
+                                        ? 'Act as character: rekam/unggah kalimat ini, lalu dikonversi ke suara tokoh — atau simpan sebagai suara asli.'
+                                        : `TTS ${speakerVoice(episode, b.speaker, d).model}. Bisa diganti voice over suara asli: rekam/unggah lalu Simpan suara asli.`}
+                                      {' '}Status: {beatVoiceLabel(status, b)}.
+                                    </p>
+                                    {(
+                                      <BeatRecorder
+                                        key={`${si}.${bi}`}
+                                        beat={b}
+                                        speakerName={speakerName(b.speaker)}
+                                        guideMs={typeof b.audio === 'object' ? b.audio.durationMs : estimateSpeechMs(b.line)}
+                                        busy={!!busy}
+                                        canConvert={vc}
+                                        converted={typeof b.audio === 'object' && (b.audio.source === 'vc' || b.audio.source === 'asli') ? b.audio : undefined}
+                                        onError={say}
+                                        onSave={(wav, convert) => void saveTake({ scene: si, beat: bi }, wav, convert)}
+                                      />
+                                    )}
+                                    {!vc && typeof b.audio === 'object' && b.audio.source !== 'asli' && (
+                                      <p className={styles.row}><BeatAudioButton audio={b.audio} label="Putar suara" onError={say} /> {(b.audio.durationMs / 1000).toFixed(1)} dtk</p>
+                                    )}
+                                    {check?.mismatch && (
+                                      <div className={styles.warn}>
+                                        Terdengar: “{check.spoken}”
+                                        <button className="vk-btn vk-btn-ghost" onClick={() => {
+                                          const nb = acceptSpoken(b, check.spoken);
+                                          setBeatAudio({ scene: si, beat: bi }, b.line, typeof nb.audio === 'object' ? nb.audio : undefined, { line: nb.line });
+                                          setChecks((c) => { const n = { ...c }; delete n[`${si}.${bi}`]; return n; });
+                                        }}>Pakai kalimat yang diucapkan</button>
+                                        <span className="vk-muted">atau rekam ulang di atas</span>
+                                      </div>
+                                    )}
+                                    <div className={styles.row}>
+                                      {typeof b.audio === 'object' && b.audio.source === 'asli' ? (
+                                        <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => void dropOriginal({ scene: si, beat: bi })}>
+                                          ✕ Buang suara asli ({vc ? 'pakai suara sementara' : 'kembali ke TTS'})
+                                        </button>
+                                      ) : (
+                                        <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => void redoBeat({ scene: si, beat: bi })}>
+                                          ↻ {vc ? 'Buat suara sementara (TTS)' : 'Buat ulang suara'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
                                 episode={episode} scene={si} beat={bi}
                                 durationSec={cb ? (cb.speechEndMs - cb.startMs) / 1000 : 3}
                                 tab={inspectTab} onTab={setInspectTab}

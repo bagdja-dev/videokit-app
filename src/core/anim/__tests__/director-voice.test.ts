@@ -11,7 +11,7 @@ import { validateCharacter, validateEpisode } from '../schema';
 import { compileEpisode } from '../timeline';
 import type { AnimEpisode, BeatAudio, SceneSpec } from '../types';
 import { NARRATOR } from '../types';
-import { autoVoiceJobs, beatVoiceStatus, scriptDistance, voiceJob, voiceKey, voiceSummary, type VoiceDefaults } from '../voice';
+import { autoVoiceJobs, beatVoiceLabel, beatVoiceStatus, scriptDistance, voiceJob, voiceKey, voiceSummary, type VoiceDefaults } from '../voice';
 
 const D: VoiceDefaults = {
   narrator: { mode: 'tts', model: 'onnx/supertonic-3-id', voice: 'M2' },
@@ -302,5 +302,20 @@ describe('chatPrompt (mode manual)', () => {
     expect(p.followUp).toMatch(/^JSON di atas tidak valid/);
     expect(p.followUp).not.toContain('### INSTRUKSI');
     expect(p.full).toContain('### JAWABANMU SEBELUMNYA\n{"x":1}');
+  });
+});
+
+describe('voice over suara asli', () => {
+  it('rekaman asli tetap terbaru walau suara tokoh diganti; usang hanya bila kalimat berubah', () => {
+    const ep = f1Episode();
+    const b = ep.scenes[0]!.beats[0]!;
+    b.audio = { source: 'asli', fileId: 'f', takeFileId: 'f', durationMs: 1000, hash: 'take:f', line: b.line, voiceKey: 'asli' };
+    expect(beatVoiceStatus(ep, b, D)).toBe('recorded');
+    expect(beatVoiceLabel('recorded', b)).toBe('Suara asli');
+    ep.characters[b.speaker] = { ...ep.characters[b.speaker]!, voice: { mode: 'tts', model: 'onnx/x', voice: 'M1' } };
+    expect(beatVoiceStatus(ep, b, D)).toBe('recorded');
+    expect(voiceJob(ep, b, D, { allowTemp: true })).toBeNull();
+    expect(beatVoiceStatus(ep, { ...b, line: 'Kalimat lain.' }, D)).toBe('stale');
+    expect(validateEpisode(ep).ok).toBe(true);
   });
 });

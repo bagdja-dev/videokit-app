@@ -2,7 +2,7 @@
 
 // Inspector beat (AS-D21): atur kamera, penempatan & arah hadap tokoh, dan gerak per beat. Tiap perubahan
 // mengunci bagiannya (AS-D18). Dipakai lab /dev/anim-director/ dan nanti editor F3 ③ Poles.
-import { useMemo } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import {
   beatCamera, bodyYawAt, setBeatCamera, setBeatFacing, setBeatGestures, setBeatRotate, setSceneActor, unlockBeat, unlockScene,
 } from '@/core/anim/editor';
@@ -12,9 +12,10 @@ import type { AnimEpisode, BeatGesture, CameraSpec } from '@/core/anim/types';
 import { CAMERA_MOTIONS, CAMERA_PRESETS, NARRATOR } from '@/core/anim/types';
 import styles from './BeatInspector.module.css';
 
-export type InspectorTab = 'kamera' | 'aktor' | 'gerak';
+export type InspectorTab = 'suara' | 'kamera' | 'aktor' | 'gerak';
 
 const TABS: { id: InspectorTab; label: string }[] = [
+  { id: 'suara', label: 'Suara' },
   { id: 'kamera', label: 'Kamera' },
   { id: 'aktor', label: 'Aktor' },
   { id: 'gerak', label: 'Gerak' },
@@ -30,9 +31,11 @@ export interface BeatInspectorProps {
   onTab: (tab: InspectorTab) => void;
   onChange: (next: AnimEpisode) => void;
   speakerName: (id: string) => string;
+  /** Isi tab Suara (perekam, buat ulang, cek naskah): disediakan halaman karena butuh layanan suara. */
+  voice: ReactNode;
 }
 
-export default function BeatInspector({ episode, scene: si, beat: bi, durationSec, tab, onTab, onChange, speakerName }: BeatInspectorProps) {
+export default function BeatInspector({ episode, scene: si, beat: bi, durationSec, tab, onTab, onChange, speakerName, voice }: BeatInspectorProps) {
   const sc = episode.scenes[si]!;
   const b = sc.beats[bi]!;
   const cast = sc.actors.map((a) => a.character);
@@ -46,6 +49,7 @@ export default function BeatInspector({ episode, scene: si, beat: bi, durationSe
           </button>
         ))}
       </div>
+      {tab === 'suara' && <div className={styles.body}>{voice}</div>}
       {tab === 'kamera' && <CameraTab episode={episode} si={si} bi={bi} cast={cast} onChange={onChange} speakerName={speakerName} />}
       {tab === 'aktor' && <ActorTab episode={episode} si={si} bi={bi} onChange={onChange} speakerName={speakerName} />}
       {tab === 'gerak' && (
@@ -61,6 +65,7 @@ export default function BeatInspector({ episode, scene: si, beat: bi, durationSe
 }
 
 function lockMark(tab: InspectorTab, beat?: string[], scene?: string[]): string {
+  if (tab === 'suara') return '';
   const on = tab === 'kamera' ? beat?.includes('camera') : tab === 'aktor' ? beat?.includes('facing') || scene?.includes('actors') : beat?.includes('gestures');
   return on ? ' 🔒' : '';
 }

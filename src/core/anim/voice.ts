@@ -42,6 +42,8 @@ export function beatVoiceStatus(ep: AnimEpisode, b: BeatSpec, d: VoiceDefaults):
   if (typeof b.audio === 'string') return 'tts';
   const a = beatAudio(b);
   if (!a) return 'none';
+  // Suara asli: tidak bergantung pada suara tokoh, hanya usang bila kalimatnya berubah.
+  if (a.source === 'asli') return a.line === b.line ? 'recorded' : 'stale';
   const v = speakerVoice(ep, b.speaker, d);
   const expectedKey = a.source === 'temp' ? voiceKey(d.temp) : voiceKey(v);
   if (a.line !== b.line || a.voiceKey !== expectedKey) return 'stale';
@@ -49,6 +51,14 @@ export function beatVoiceStatus(ep: AnimEpisode, b: BeatSpec, d: VoiceDefaults):
   if ((a.source === 'vc' && v.mode !== 'vc') || (a.source === 'tts' && v.mode !== 'tts')) return 'stale';
   return a.source === 'vc' ? 'recorded' : a.source;
 }
+
+/** Label status untuk UI: rekaman suara asli dibedakan dari rekaman yang dikonversi. */
+export function beatVoiceLabel(status: BeatVoiceStatus, b: BeatSpec): string {
+  return status === 'recorded' && typeof b.audio === 'object' && b.audio.source === 'asli' ? 'Suara asli' : VOICE_STATUS_LABEL[status];
+}
+
+/** Kunci suara untuk audio sumber `asli`. */
+export const ORIGINAL_VOICE_KEY = 'asli';
 
 /** Pekerjaan suara untuk satu beat. */
 export type VoiceJob =

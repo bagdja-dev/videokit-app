@@ -5,7 +5,7 @@ import { encodeWav, mixToMono } from '@/core/audio/wav';
 import { mouthOpenFrames, visemesFromAudio, visemesFromWords } from '@/core/anim/lipsync';
 import type { BeatAudio, BeatSpec, VcVoiceSpec, WordTiming } from '@/core/anim/types';
 import { NARRATOR } from '@/core/anim/types';
-import { SCRIPT_MISMATCH_THRESHOLD, scriptDistance, voiceKey, type VoiceJob } from '@/core/anim/voice';
+import { ORIGINAL_VOICE_KEY, SCRIPT_MISMATCH_THRESHOLD, scriptDistance, voiceKey, type VoiceJob } from '@/core/anim/voice';
 import { audioAccessUrl, convertVoice, synthesizeSpeech, transcribe, uploadTake, type VoiceAudioResponseDto } from './api';
 
 export interface DecodedAudio { samples: Float32Array; sampleRate: number; durationMs: number; blob: Blob }
@@ -49,7 +49,7 @@ function visemesOf(a: DecodedAudio, fps: number, line: string, words?: WordTimin
 }
 
 async function toBeatAudio(
-  res: VoiceAudioResponseDto, base: { source: BeatAudio['source']; line: string; voiceKey: string; takeFileId?: string; words?: WordTiming[] },
+  res: Pick<VoiceAudioResponseDto, 'file_id' | 'hash'>, base: { source: BeatAudio['source']; line: string; voiceKey: string; takeFileId?: string; words?: WordTiming[] },
   opts: { fps: number; lipSync: boolean },
 ): Promise<BeatAudio> {
   const a = await loadAudio(res.file_id);
@@ -100,11 +100,13 @@ export async function cleanTake(wav: ArrayBuffer): Promise<{ wav: ArrayBuffer; d
 }
 
 /**
- * Act as character (overview §7.4): rekaman beat → bersihkan → unggah take → STT (waktu per kata + cek naskah)
- * → VC ke suara tokoh. STT gagal tidak menggagalkan rekaman (lip-sync jatuh ke energi + vokal teks).
+ * Act as character (overview §7.4): rekaman/unggahan beat → bersihkan → unggah take → STT (waktu per kata + cek
+ * naskah) → VC ke suara tokoh. `voice` kosong = voice over suara asli: take dipakai apa adanya (source `asli`).
+ * STT gagal tidak menggagalkan rekaman (lip-sync jatuh ke energi + vokal teks). `wav` boleh berkas audio apa pun
+ * yang bisa di-decode browser (wav/mp3/m4a/ogg).
  */
 export async function recordBeat(
-  wav: ArrayBuffer, beat: BeatSpec, voice: VcVoiceSpec, opts: { fps: number; language?: string },
+  wav: ArrayBuffer, beat: BeatSpec, voice: VcVoiceSpec | null, opts: { fps: number; language?: string },
 ): Promise<RecordResult> {
   const clean = await cleanTake(wav);
   if (clean.durationMs > MAX_TAKE_MS) throw new Error(`Rekaman ${Math.round(clean.durationMs / 1000)} dtk — maksimal 60 dtk per beat. Pecah kalimatnya jadi beberapa beat.`);
@@ -119,8 +121,16 @@ export async function recordBeat(
   } catch {
     /* STT tidak tersedia → tanpa cek naskah & waktu per kata */
   }
+  const lipSync = beat.speaker !== NARRATOR;
+  if (!voice) {
+    const audio = await toBeatAudio(
+      { file_id: takeFileId, hash: `take:${takeFileId}` },
+      { source: 'asli', line: beat.line, voiceKey: ORIGINAL_VOICE_KEY, takeFileId, words }, { fps: opts.fps, lipSync },
+    );
+    return { audio, check };
+  }
   const res = await convertVoice({ take_file_id: takeFileId, ...vcTarget(voice) });
-  const audio = await toBeatAudio(res, { source: 'vc', line: beat.line, voiceKey: voiceKey(voice), takeFileId, words }, { fps: opts.fps, lipSync: true });
+  const audio = await toBeatAudio(res, { source: 'vc', line: beat.line, voiceKey: voiceKey(voice), takeFileId, words }, { fps: opts.fps, lipSync });
   return { audio, check };
 }
 

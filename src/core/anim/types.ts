@@ -117,10 +117,11 @@ export interface WordTiming { word: string; startMs: number; endMs: number }
  * Suara beat (overview §5.1, §7.3), diisi sistem — bukan LLM. `source`:
  * - `vc` rekaman aktor dikonversi ke suara tokoh,
  * - `tts` narator / tokoh mode tts,
- * - `temp` suara sementara (AS-D16) untuk dialog tokoh vc yang belum direkam.
+ * - `temp` suara sementara (AS-D16) untuk dialog tokoh vc yang belum direkam,
+ * - `asli` voice over suara asli: rekaman/unggahan dipakai apa adanya, tanpa konversi (fileId = takeFileId).
  */
 export interface BeatAudio {
-  source: 'vc' | 'tts' | 'temp';
+  source: 'vc' | 'tts' | 'temp' | 'asli';
   /** Rekaman mentah (privat milik akun) — ganti tokoh = konversi ulang dari sini. */
   takeFileId?: string;
   /** Audio akhir di storage (kunci input audio render). */

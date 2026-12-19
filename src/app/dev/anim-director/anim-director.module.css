@@ -19,6 +19,9 @@
 .form input, .form select, .row select, .row input:not([type='checkbox']):not([type='range']) { min-width: 0; max-width: 100%; }
 .textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--vk-border); background: transparent; color: var(--vk-text); }
 .cast { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.castHead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.castName { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.castActions { margin-left: auto; display: inline-flex; gap: 6px; }
 .script { white-space: pre-wrap; max-height: 260px; overflow: auto; font: 13px/1.5 ui-monospace, monospace; background: var(--vk-primary-soft); padding: 8px; border-radius: 8px; }
 .ok { border-left: 3px solid #2e8b57; padding-left: 8px; }
 .fail { border-left: 3px solid #c0392b; padding-left: 8px; }
@@ -35,6 +38,8 @@
 .stale { color: #b9770e; border-color: #b9770e; border-style: dashed; }
 .recorded, .tts { color: #2e8b57; border-color: #2e8b57; }
 .warn { flex-basis: 100%; color: #b9770e; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+.voiceTab { display: grid; gap: 8px; }
+.voiceTab > p { margin: 0; }
 .recorder { border: 1px solid var(--vk-primary); border-radius: 10px; padding: 12px; margin: 8px 0; display: grid; gap: 8px; }
 .recWho { margin: 0; font-weight: 600; }
 .prompter { margin: 0; font-size: 22px; line-height: 1.35; }

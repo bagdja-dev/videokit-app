@@ -64,6 +64,7 @@ export function useMicRecorder({ onDone, maxMs = 10 * 60_000 }: { onDone: (r: Re
   const [clipped, setClipped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const session = useRef<Session | null>(null);
+  const starting = useRef(false);
   const done = useRef(onDone);
   useEffect(() => { done.current = onDone; }, [onDone]);
 
@@ -79,7 +80,7 @@ export function useMicRecorder({ onDone, maxMs = 10 * 60_000 }: { onDone: (r: Re
     setState('processing');
     try {
       const raw = new Blob(s.chunks, { type: s.recorder.mimeType || 'audio/webm' });
-      if (raw.size === 0) throw new Error('Rekaman kosong');
+      if (raw.size === 0) throw new Error('Rekaman kosong — mikrofon tidak mengirim suara. Cek mikrofon yang dipilih browser (ikon 🎙 di address bar) lalu coba lagi');
       const rec = await toWav(raw);
       if (rec.durationMs < 200) throw new Error('Rekaman terlalu pendek');
       await done.current(rec);
@@ -90,6 +91,17 @@ export function useMicRecorder({ onDone, maxMs = 10 * 60_000 }: { onDone: (r: Re
   };
 
   const start = async () => {
+    // Satu sesi saja: panggilan ganda (klik cepat / StrictMode) tidak membuka mikrofon kedua.
+    if (session.current || starting.current) return;
+    starting.current = true;
+    try {
+      await begin();
+    } finally {
+      starting.current = false;
+    }
+  };
+
+  const begin = async () => {
     setError(null);
     setClipped(false);
     setState('starting');

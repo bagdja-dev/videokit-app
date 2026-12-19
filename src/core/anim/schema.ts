@@ -32,7 +32,7 @@ export const voiceSchema = z.discriminatedUnion('mode', [
 ]);
 
 const beatAudio = z.strictObject({
-  source: z.enum(['vc', 'tts', 'temp']),
+  source: z.enum(['vc', 'tts', 'temp', 'asli']),
   takeFileId: z.string().max(100).optional(),
   fileId: z.string().min(1).max(100),
   durationMs: z.number().int().min(100).max(60000),

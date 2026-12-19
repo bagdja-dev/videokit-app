@@ -1,0 +1,19 @@
+.form { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--vk-primary); border-radius: 10px; }
+.title { margin: 0; font-weight: 600; }
+.grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+.grid label, .wide { display: grid; gap: 4px; font-size: 13px; }
+.grid select, .grid input:not([type='range']), .wide textarea { min-width: 0; max-width: 100%; box-sizing: border-box; font: inherit; }
+.grid input[type='range'] { width: 100%; accent-color: var(--vk-primary); }
+.wide textarea { width: 100%; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--vk-border); background: transparent; color: var(--vk-text); }
+.look { display: block; }
+.look > div, .look > fieldset { margin-bottom: 10px; }
+.look > p { margin: 0; font-size: 13px; }
+.look > summary { cursor: pointer; font-size: 14px; margin-bottom: 8px; }
+.colors { display: flex; flex-wrap: wrap; gap: 12px; }
+.color { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.color input { width: 36px; height: 28px; padding: 0; border: 1px solid var(--vk-border); border-radius: 6px; background: transparent; }
+.accessories { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
+.accessories legend { font-size: 13px; margin-bottom: 4px; padding: 0; }
+.accessories label { display: inline-flex; gap: 4px; align-items: center; }
+.issues { margin: 0; white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; color: #c0392b; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
