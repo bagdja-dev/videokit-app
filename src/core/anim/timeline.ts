@@ -5,7 +5,7 @@ import { propById, resolveLocation, spawnsOf, type SpawnInfo } from './environme
 import { estimateSpeechMs, visemesFromText } from './lipsync';
 import { gestureById } from './motion/library';
 import type { AnimEpisode, BeatSpec, CameraSpec, Expression, OverlaySpec, SceneSpec } from './types';
-import { EXPRESSIONS } from './types';
+import { EXPRESSIONS, NARRATOR } from './types';
 
 export const DEFAULT_BEAT_GAP_MS = 250;
 export const DEFAULT_SCENE_PAD_MS = 400;
@@ -19,7 +19,9 @@ export interface CompiledBeat {
   speechEndMs: number;
   speaker: string;
   line: string;
+  /** Kunci input audio render (fileId untuk audio dari API). */
   audio?: string;
+  /** Kosong untuk narator (tidak ada mulut yang bergerak). */
   visemes: string;
 }
 
@@ -32,6 +34,13 @@ export interface CompiledActor {
   spawn: string;
   pose: 'berdiri' | 'duduk';
   facing?: string;
+  /** Geser halus dari titik muncul [x, z] (m). */
+  offset?: [number, number];
+  /**
+   * Arah hadap badan dari waktu ke waktu (detik scene): id tokoh / 'kamera', atau angka = putar manual (derajat,
+   * 0 = kamera, + = kanan layar). Entri pertama = awal scene.
+   */
+  facings: { start: number; target: string | number }[];
   /** Detik relatif awal scene. */
   gestures: CompiledGesture[];
   expressions: { at: number; expression: Expression }[];
@@ -67,7 +76,15 @@ export class AnimError extends Error {
   constructor(readonly issues: string[]) { super(`Episode tidak valid: ${issues.join('; ')}`); this.name = 'AnimError'; }
 }
 
-const beatDuration = (b: BeatSpec) => Math.max(200, Math.round(b.durationMs ?? estimateSpeechMs(b.line)));
+/** Kunci input audio render: string apa adanya (sampel), atau fileId audio dari API. */
+export const audioInput = (b: BeatSpec): string | undefined => (typeof b.audio === 'string' ? b.audio : b.audio?.fileId);
+
+const beatDuration = (b: BeatSpec) => {
+  const fromAudio = typeof b.audio === 'object' ? b.audio.durationMs : undefined;
+  return Math.max(200, Math.round(fromAudio ?? b.durationMs ?? estimateSpeechMs(b.line)));
+};
+
+const beatVisemes = (b: BeatSpec) => (typeof b.audio === 'object' ? b.audio.visemes : undefined) ?? b.visemes;
 
 const list = (xs: Iterable<string>, max = 12) => { const a = [...xs]; return a.length > max ? `${a.slice(0, max).join(', ')}, …` : a.join(', '); };
 
@@ -117,12 +134,21 @@ export function checkEpisode(ep: AnimEpisode): string[] {
     if (!s.beats.length) issues.push(`${p}: scene tanpa beat`);
     s.beats.forEach((b, bi) => {
       const q = `${p}.beats[${bi}]`;
-      castOk(b.speaker, `${q}.speaker`);
+      const narrator = b.speaker === NARRATOR;
+      if (!narrator) castOk(b.speaker, `${q}.speaker`);
+      if (narrator && b.lookAt) issues.push(`${q}.lookAt: narator tidak punya arah pandang`);
       if (b.expression && !expr.has(b.expression)) issues.push(`${q}.expression: "${b.expression}" tidak dikenal`);
       castOk(b.lookAt, `${q}.lookAt`, true);
       castOk(b.camera?.target, `${q}.camera.target`);
       castOk(b.camera?.from, `${q}.camera.from`);
+      for (const who of Object.keys(b.rotate ?? {})) castOk(who, `${q}.rotate`);
+      for (const [who, to] of Object.entries(b.facing ?? {})) {
+        castOk(who, `${q}.facing`);
+        if (to === who) issues.push(`${q}.facing.${who}: tokoh tidak bisa menghadap dirinya sendiri`);
+        else castOk(to, `${q}.facing.${who}`, true);
+      }
       b.gestures?.forEach((g, gi) => {
+        if (narrator && !g.actor) issues.push(`${q}.gestures[${gi}].actor: wajib diisi pada beat narator`);
         if (!gestureById.has(g.gesture)) issues.push(`${q}.gestures[${gi}]: gesture "${g.gesture}" tidak ada`);
         castOk(g.actor, `${q}.gestures[${gi}].actor`);
         castOk(g.target, `${q}.gestures[${gi}].target`, true);
@@ -134,10 +160,16 @@ export function checkEpisode(ep: AnimEpisode): string[] {
         if (r.expression && !expr.has(r.expression)) issues.push(`${q}.reactions[${ri}]: ekspresi "${r.expression}" tidak dikenal`);
         castOk(r.target, `${q}.reactions[${ri}].target`, true);
       });
-      b.moves?.forEach((m, mi) => { castOk(m.actor, `${q}.moves[${mi}].actor`); spawnOk(m.to, `${q}.moves[${mi}].to`); });
-      b.items?.forEach((it, ii) => { castOk(it.actor, `${q}.items[${ii}].actor`); itemOk(it.item, `${q}.items[${ii}].item`); });
+      b.moves?.forEach((m, mi) => {
+        if (narrator && !m.actor) issues.push(`${q}.moves[${mi}].actor: wajib diisi pada beat narator`);
+        castOk(m.actor, `${q}.moves[${mi}].actor`); spawnOk(m.to, `${q}.moves[${mi}].to`); });
+      b.items?.forEach((it, ii) => {
+        if (narrator && !it.actor) issues.push(`${q}.items[${ii}].actor: wajib diisi pada beat narator`);
+        castOk(it.actor, `${q}.items[${ii}].actor`); itemOk(it.item, `${q}.items[${ii}].item`); });
       b.sfx?.forEach((x, xi) => { if (!sfxById.has(x.id)) issues.push(`${q}.sfx[${xi}]: "${x.id}" tidak ada (pilihan: ${list(sfxById.keys())})`); });
-      if (b.visemes && b.durationMs && Math.abs(b.visemes.length - Math.round((b.durationMs * ep.meta.fps) / 1000)) > 2) {
+      const vis = beatVisemes(b);
+      const dur = typeof b.audio === 'object' ? b.audio.durationMs : b.durationMs;
+      if (vis && dur && Math.abs(vis.length - Math.round((dur * ep.meta.fps) / 1000)) > 2) {
         issues.push(`${q}.visemes: panjang tidak cocok dengan durasi`);
       }
     });
@@ -166,8 +198,14 @@ export function compileEpisode(ep: AnimEpisode): CompiledEpisode {
       const items: CompiledActor['items'] = [];
       if (a.holding?.R) items.push({ at: 0, hand: 'R', item: a.holding.R });
       if (a.holding?.L) items.push({ at: 0, hand: 'L', item: a.holding.L });
+      const others = s.actors.filter((o) => o.character !== a.character);
+      // Awal scene: facing scene, lawan bicara bila berdua, atau pembicara pertama (otomatis).
+      const firstSpeaker = s.beats.find((b) => b.speaker !== a.character && b.speaker !== NARRATOR && s.actors.some((o) => o.character === b.speaker))?.speaker;
+      const initial = a.rotate ?? a.facing ?? (others.length === 1 ? others[0]!.character : firstSpeaker ?? 'kamera');
       return [a.character, {
         character: a.character, spawn: a.spawn, pose: a.pose ?? 'berdiri', facing: a.facing,
+        ...(a.offset && (a.pose ?? 'berdiri') === 'berdiri' ? { offset: a.offset } : {}),
+        facings: [{ start: 0, target: initial }],
         gestures: [], expressions: [{ at: 0, expression: a.expression ?? 'netral' }], speech: [], look: [], moves: [], items,
       }];
     }));
@@ -181,27 +219,44 @@ export function compileEpisode(ep: AnimEpisode): CompiledEpisode {
       const speechEnd = start + dur, end = speechEnd + gap;
       const rel = (ms: number) => (ms - sceneStart) / 1000;
       const r0 = rel(start);
-      const visemes = b.visemes ?? visemesFromText(b.line, dur, fps);
-      beats.push({ scene: si, index: bi, startMs: start, endMs: end, speechEndMs: speechEnd, speaker: b.speaker, line: b.line, audio: b.audio, visemes });
-      if (b.audio) voice.push({ input: b.audio, startMs: start, endMs: speechEnd });
+      const narrator = b.speaker === NARRATOR;
+      const visemes = narrator ? '' : beatVisemes(b) ?? visemesFromText(b.line, dur, fps);
+      const input = audioInput(b);
+      beats.push({ scene: si, index: bi, startMs: start, endMs: end, speechEndMs: speechEnd, speaker: b.speaker, line: b.line, audio: input, visemes });
+      if (input) voice.push({ input, startMs: start, endMs: speechEnd });
 
-      const look = defaultLook(s, b.speaker, b.lookAt);
-      const sp = actors.get(b.speaker)!;
-      sp.speech.push({ start: r0, end: rel(speechEnd), visemes });
-      if (b.expression) sp.expressions.push({ at: r0, expression: b.expression });
+      const look = narrator ? 'kamera' : defaultLook(s, b.speaker, b.lookAt);
+      const sp = actors.get(b.speaker);
+      // Sasaran bawaan gesture/reaksi tokoh lain: pembicara, atau kamera saat narator.
+      const listener = narrator ? 'kamera' : b.speaker;
+      if (sp) {
+        sp.speech.push({ start: r0, end: rel(speechEnd), visemes });
+        if (b.expression) sp.expressions.push({ at: r0, expression: b.expression });
+      }
       for (const g of b.gestures ?? []) {
         const who = g.actor ?? b.speaker;
-        actors.get(who)!.gestures.push({ gesture: g.gesture, start: r0 + g.at, target: g.target ?? (who === b.speaker ? look : b.speaker) });
+        actors.get(who)!.gestures.push({ gesture: g.gesture, start: r0 + g.at, target: g.target ?? (who === b.speaker ? look : listener) });
       }
       for (const r of b.reactions ?? []) {
         const a = actors.get(r.character)!;
         if (r.expression) a.expressions.push({ at: r0 + r.at, expression: r.expression });
-        if (r.gesture) a.gestures.push({ gesture: r.gesture, start: r0 + r.at, target: r.target ?? b.speaker });
+        if (r.gesture) a.gestures.push({ gesture: r.gesture, start: r0 + r.at, target: r.target ?? listener });
       }
       for (const m of b.moves ?? []) actors.get(m.actor ?? b.speaker)!.moves.push({ start: r0 + m.at, to: m.to, speed: m.speed });
       for (const it of b.items ?? []) actors.get(it.actor ?? b.speaker)!.items.push({ at: r0 + it.at, hand: it.hand, item: it.item });
       for (const x of b.sfx ?? []) sfx.push({ id: x.id, startMs: start + Math.round(x.at * 1000), volume: x.volume });
-      for (const a of actors.values()) a.look.push({ start: r0, target: a.character === b.speaker ? look : b.speaker });
+      // Narator: tokoh tetap memandang arah sebelumnya.
+      if (!narrator) for (const a of actors.values()) a.look.push({ start: r0, target: a.character === b.speaker ? look : b.speaker });
+      // Arah hadap badan (AS-D20): putar/hadap beat → putar/hadap scene (tetap) → otomatis (pendengar → pembicara,
+      // pembicara → arah pandangnya). Beat narator tidak mengubah arah kecuali diatur manual.
+      for (const a of actors.values()) {
+        const place = s.actors.find((x) => x.character === a.character);
+        const manual = b.rotate?.[a.character] ?? b.facing?.[a.character];
+        const scene = place?.rotate ?? place?.facing;
+        const auto = narrator ? undefined : a.character === b.speaker ? (look !== 'kamera' ? look : undefined) : b.speaker;
+        const target = manual ?? scene ?? auto;
+        if (target && target !== a.character && target !== a.facings.at(-1)!.target) a.facings.push({ start: r0, target });
+      }
 
       const cam = b.camera ?? s.camera;
       const prev = shots[shots.length - 1];

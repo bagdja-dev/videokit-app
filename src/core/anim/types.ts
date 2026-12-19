@@ -80,6 +80,63 @@ export const ACCESSORIES = ['peci', 'kacamata', 'kacamata_hitam', 'dasi', 'id_ca
 export type Accessory = (typeof ACCESSORIES)[number];
 export const BUILDS = ['kurus', 'sedang', 'gemuk'] as const;
 
+/** Speaker khusus narator (AS-D13): suara dari `narrator.voice` episode (TTS), tanpa tokoh yang bicara. */
+export const NARRATOR = 'narrator';
+
+/** Suara dibacakan model TTS aitools (narator, tokoh robot/figuran). */
+export interface TtsVoiceSpec {
+  mode: 'tts';
+  /** Model TTS App VideoKit, mis. onnx/supertonic-3-id. */
+  model: string;
+  /** Suara model (kosong = default model). */
+  voice?: string;
+  speed?: number;
+  /** Gaya bicara, hanya untuk model yang mendukung instructions. */
+  instructions?: string;
+}
+
+/** Act as character (overview §7.2): rekaman pengisi suara dikonversi (VC) ke suara tokoh. */
+export interface VcVoiceSpec {
+  mode: 'vc';
+  /** Model VC App VideoKit, mis. onnx/openvoice-v2-vc. */
+  model: string;
+  /** Target: nama karakter pustaka App (GET /anim/voice/voices › library). */
+  character?: string;
+  /** Target: id suara milik akun (anim_voice). Salah satu dari character/voiceRef. */
+  voiceRef?: string;
+  /** Sentuhan nada setelah VC (semitone, ±2). Bukan cara utama membedakan tokoh. */
+  pitch?: number;
+}
+
+export type VoiceSpec = TtsVoiceSpec | VcVoiceSpec;
+
+/** Waktu per kata dari STT (ms relatif awal audio beat). */
+export interface WordTiming { word: string; startMs: number; endMs: number }
+
+/**
+ * Suara beat (overview §5.1, §7.3), diisi sistem — bukan LLM. `source`:
+ * - `vc` rekaman aktor dikonversi ke suara tokoh,
+ * - `tts` narator / tokoh mode tts,
+ * - `temp` suara sementara (AS-D16) untuk dialog tokoh vc yang belum direkam.
+ */
+export interface BeatAudio {
+  source: 'vc' | 'tts' | 'temp';
+  /** Rekaman mentah (privat milik akun) — ganti tokoh = konversi ulang dari sini. */
+  takeFileId?: string;
+  /** Audio akhir di storage (kunci input audio render). */
+  fileId: string;
+  durationMs: number;
+  /** Hash masukan dari videokit-api (cache). */
+  hash: string;
+  /** Kalimat saat audio dibuat — beda dengan `line` = usang. */
+  line: string;
+  /** Kunci suara saat audio dibuat (voiceKey) — beda dengan suara tokoh sekarang = usang. */
+  voiceKey: string;
+  /** Satu karakter per frame (VISEMES). Narator: tidak ada. */
+  visemes?: string;
+  words?: WordTiming[];
+}
+
 export interface CharacterSpec {
   id: string;
   name: string;
@@ -93,6 +150,8 @@ export interface CharacterSpec {
   accessories?: Accessory[];
   /** Untuk sutradara AI (F2), tidak memengaruhi tampilan. */
   personality?: string;
+  /** Cara suara tokoh dibuat (overview §7.2). Kosong = vc dengan target default. */
+  voice?: VoiceSpec;
 }
 
 export const CAMERA_PRESETS = ['wide', 'medium', 'closeup', 'extreme_closeup', 'top_down', 'low_angle', 'over_shoulder'] as const;
@@ -109,7 +168,20 @@ export interface CameraSpec {
   motion?: CameraMotion;
   /** 0..1, untuk shake / pan. */
   intensity?: number;
+  // ── Penyetelan manual (AS-D17): relatif terhadap subjek, tetap benar saat tokoh dipindah. ──
+  /** Putar mengelilingi subjek (derajat, + = ke kanan penonton). */
+  orbit?: number;
+  /** Naik/turun (derajat, + = dari atas). */
+  tilt?: number;
+  /** > 1 = lebih dekat. */
+  zoom?: number;
+  /** Geser bingkai [x, y], satuan ½ tinggi bingkai (+x kanan, +y atas). */
+  shift?: [number, number];
 }
+
+/** Bagian yang diatur tangan; revisi sutradara tidak menimpanya (AS-D18). */
+export type BeatLock = 'camera' | 'facing' | 'gestures';
+export type SceneLock = 'camera' | 'actors';
 
 export interface ActorPlacement {
   character: string;
@@ -118,8 +190,12 @@ export interface ActorPlacement {
   /** Duduk hanya di titik muncul yang punya kursi. */
   pose?: 'berdiri' | 'duduk';
   expression?: Expression;
-  /** Menghadap tokoh lain (id) atau 'kamera'. Default: lawan bicara bila hanya berdua. */
+  /** Menghadap tokoh lain (id) atau 'kamera' sepanjang scene. Kosong = otomatis: pendengar menghadap pembicara. */
   facing?: string;
+  /** Geser halus dari titik muncul [x, z] (m), hanya untuk tokoh berdiri. */
+  offset?: [number, number];
+  /** Putar badan sepanjang scene (derajat): 0 = menghadap kamera, + = ke kanan layar. Mengalahkan `facing`. */
+  rotate?: number;
   /** Barang di tangan sejak awal scene. */
   holding?: { R?: string; L?: string };
 }
@@ -149,12 +225,13 @@ export interface ItemChange { actor?: string; at: number; hand: 'R' | 'L'; item:
 export interface SfxCue { id: string; at: number; volume?: number }
 
 export interface BeatSpec {
+  /** Id tokoh di scene, atau NARRATOR. */
   speaker: string;
   line: string;
   /** Durasi audio (diisi sistem dari TTS/rekaman). Bila kosong: perkiraan dari panjang kalimat. */
   durationMs?: number;
-  /** Kunci input audio di render spec. */
-  audio?: string;
+  /** Suara beat (diisi sistem). String = kunci input audio langsung (sampel F0/F1). */
+  audio?: string | BeatAudio;
   /** Satu karakter per frame episode (lihat VISEMES). Diisi sistem. */
   visemes?: string;
   expression?: Expression;
@@ -163,6 +240,11 @@ export interface BeatSpec {
   lookAt?: string;
   /** Kamera khusus beat ini (cut), kembali ke kamera scene setelahnya. */
   camera?: CameraSpec;
+  /** Arah hadap per tokoh selama beat ini (id tokoh atau 'kamera'), mengalahkan aturan otomatis & facing scene. */
+  facing?: Record<string, string>;
+  /** Putar badan per tokoh selama beat ini (derajat, seperti ActorPlacement.rotate). Mengalahkan `facing`. */
+  rotate?: Record<string, number>;
+  locked?: BeatLock[];
   reactions?: Reaction[];
   moves?: Move[];
   items?: ItemChange[];
@@ -182,6 +264,7 @@ export interface SceneSpec {
   beats: BeatSpec[];
   overlay?: OverlaySpec;
   padAfterMs?: number;
+  locked?: SceneLock[];
 }
 
 /** Lokasi sebagai data (overview §4.3). Lokasi bawaan kit memakai format yang sama. */
@@ -215,8 +298,11 @@ export interface EnvironmentSpec {
 export interface AnimEpisode {
   version: 1;
   kitVersion: string;
-  meta: { title: string; fps: number };
+  /** language: ISO 639-1 untuk STT/TTS (default id). */
+  meta: { title: string; fps: number; language?: string };
   style: StyleId;
+  /** Suara narator untuk speaker NARRATOR (selalu TTS). */
+  narrator?: { voice: TtsVoiceSpec };
   /** F0/F1: spesifikasi tokoh disematkan. F2+: rujukan ke pemeran milik akun. */
   characters: Record<string, CharacterSpec>;
   /** Lokasi kustom (milik akun / buatan AI). Lokasi bawaan kit dirujuk lewat id saja. */

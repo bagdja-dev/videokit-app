@@ -6,7 +6,7 @@ import { createCharacter, HEAD_CENTER_Y, HIP_PIVOT_Y, type CharacterRig } from '
 import { createEnvironment, resolveLocation, type Environment } from './environment/build';
 import { buildProp } from './environment/props';
 import { Locomotion, type Place } from './motion/locomotion';
-import { ActorMotion } from './motion/solver';
+import { ActorMotion, LOOK_BODY, LOOK_MAX_YAW } from './motion/solver';
 import { createStyle, type StyleKit } from './style';
 import { compileEpisode, itemAt, sceneAt, shotAt, type CompiledActor, type CompiledEpisode, type CompiledScene } from './timeline';
 import type { AnimEpisode } from './types';
@@ -17,16 +17,21 @@ export interface StageOptions {
   shadows?: boolean;
 }
 
-interface SceneActor { rig: CharacterRig; motion: ActorMotion; loco: Locomotion; compiled: CompiledActor; facing: string }
+interface SceneActor { rig: CharacterRig; motion: ActorMotion; loco: Locomotion; compiled: CompiledActor }
 interface StageScene { compiled: CompiledScene; env: Environment; actors: SceneActor[] }
 
 /** Arah hadap: ke lawan bicara tetapi "dicurangi" setengah ke arah kamera agar wajah tetap terlihat. */
 const CHEAT_OUT = 0.5;
+/** Tokoh duduk boleh berputar di kursi sejauh ini dari arah kursi (radian). */
+const SEAT_TURN = (70 * Math.PI) / 180;
+/** Lama berbalik badan saat arah hadap berganti (detik). */
+const TURN_SEC = 0.4;
 /** Pangkal paha di atas dudukan (m). */
 const SEAT_CLEARANCE = 0.035;
 /** Barang yang diputar agar memanjang searah tangan (kertas, map, dst). */
 const ALONG_HAND = new Set(['kertas', 'map', 'pulpen']);
 
+const smoothstep = (u: number) => u * u * (3 - 2 * u);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const lerpAngle = (a: number, b: number, u: number) => a + wrap(b - a) * u;
 
@@ -90,12 +95,13 @@ export class AnimStage {
       for (const a of sc.actors) {
         const rig = this.rigFor(a.character, ep, style);
         this.prepareItems(a, rig, style);
-        const loco = new Locomotion(a.spawn, a.pose, a.moves, places);
-        const others = sc.actors.filter((o) => o.character !== a.character);
-        const facing = a.facing ?? (others.length === 1 ? others[0]!.character : 'kamera');
+        const own = a.offset && places[a.spawn]
+          ? { ...places, [a.spawn]: { ...places[a.spawn]!, x: places[a.spawn]!.x + a.offset[0], z: places[a.spawn]!.z + a.offset[1] } }
+          : places;
+        const loco = new Locomotion(a.spawn, a.pose, a.moves, own);
         const look = (target: string, tSec: number): [number, number] => this.lookFrom(st, a.character, target, tSec);
         const motion = new ActorMotion(a, { fps: compiled.fps, durationSec, raw: ep.debug?.rawMotion, look, loco });
-        st.actors.push({ rig, motion, loco, compiled: a, facing });
+        st.actors.push({ rig, motion, loco, compiled: a });
       }
       this.scenes.push(st);
     }
@@ -137,9 +143,23 @@ export class AnimStage {
     const map = new Map<string, ActorAnchor>();
     for (const a of st.actors) {
       const me = pos.get(a.compiled.character)!;
-      const other = a.facing !== 'kamera' ? pos.get(a.facing) : undefined;
-      let yaw = other ? wrap(Math.atan2(other.x - me.x, other.z - me.z)) * (1 - CHEAT_OUT) : 0;
-      if (me.seat && me.sit > 0) yaw = lerpAngle(yaw, me.seat.yaw, Math.min(1, me.sit * 1.5));
+      // Arah hadap: dari arah sebelumnya ke arah baru selama TURN_SEC (fungsi murni dari t).
+      const yawTo = (target: string | number): number => {
+        // Angka = putar manual (derajat), tanpa "cheat out".
+        const other = typeof target === 'string' && target !== 'kamera' ? pos.get(target) : undefined;
+        let y = typeof target === 'number' ? wrap((target * Math.PI) / 180)
+          : other ? wrap(Math.atan2(other.x - me.x, other.z - me.z)) * (1 - CHEAT_OUT) : 0;
+        // Duduk: berputar di kursi, tidak membelakangi meja.
+        if (me.seat) y = me.seat.yaw + Math.max(-SEAT_TURN, Math.min(SEAT_TURN, wrap(y - me.seat.yaw)));
+        return y;
+      };
+      const f = a.compiled.facings;
+      let i = 0;
+      while (i + 1 < f.length && f[i + 1]!.start <= tSec) i++;
+      let yaw = yawTo(f[i]!.target);
+      const since = tSec - f[i]!.start;
+      if (i > 0 && since < TURN_SEC) yaw = lerpAngle(yawTo(f[i - 1]!.target), yaw, smoothstep(since / TURN_SEC));
+      if (me.seat && me.sit > 0 && me.sit < 1) yaw = lerpAngle(me.seat.yaw, yaw, me.sit);
       const h = a.loco.heading(tSec);
       if (h > 0) yaw = lerpAngle(yaw, a.loco.travelYawAt(tSec), h);
       const drop = me.seat ? (HIP_PIVOT_Y * a.rig.scale - (me.seat.height + SEAT_CLEARANCE)) * me.sit : 0;
@@ -149,6 +169,17 @@ export class AnimStage {
         headY: a.rig.height * HEAD_CENTER_Y - drop,
         yaw,
       });
+    }
+    // Arah wajah: badan + toleh kepala ke sasaran pandang (sama dengan solver), untuk kamera closeup.
+    for (const a of st.actors) {
+      const me = map.get(a.compiled.character)!;
+      let target = 'kamera';
+      for (const l of a.compiled.look) { if (l.start <= tSec) target = l.target; else break; }
+      const o = target !== 'kamera' ? map.get(target) : undefined;
+      // Sasaran kamera ≈ depan panggung (+z); posisi kamera sebenarnya bergantung pada anchor ini sendiri.
+      const want = o ? Math.atan2(o.base.x - me.base.x, o.base.z - me.base.z) : 0;
+      const rel = Math.max(-LOOK_MAX_YAW, Math.min(LOOK_MAX_YAW, wrap(want - me.yaw)));
+      me.faceYaw = me.yaw + rel * LOOK_BODY;
     }
     this.anchorCache = { scene: st.compiled.index, t: tSec, map };
     return map;

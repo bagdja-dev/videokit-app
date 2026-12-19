@@ -18,6 +18,31 @@ const id = z.string().regex(/^[a-z0-9_]+$/, 'id hanya huruf kecil, angka, garis 
 const sec = z.number().min(0).max(60);
 const vec3 = z.tuple([z.number(), z.number(), z.number()]);
 
+const model = z.string().min(1).max(200);
+export const ttsVoiceSchema = z.strictObject({
+  mode: z.literal('tts'), model, voice: z.string().max(100).optional(), speed: z.number().min(0.5).max(2).optional(),
+  instructions: z.string().max(500).optional(),
+});
+export const voiceSchema = z.discriminatedUnion('mode', [
+  ttsVoiceSchema,
+  z.strictObject({
+    mode: z.literal('vc'), model, character: z.string().max(100).optional(), voiceRef: z.string().max(60).optional(),
+    pitch: z.number().min(-2).max(2).optional(),
+  }).refine((v) => !(v.character && v.voiceRef), { message: 'pilih salah satu: character atau voiceRef' }),
+]);
+
+const beatAudio = z.strictObject({
+  source: z.enum(['vc', 'tts', 'temp']),
+  takeFileId: z.string().max(100).optional(),
+  fileId: z.string().min(1).max(100),
+  durationMs: z.number().int().min(100).max(60000),
+  hash: z.string().max(100),
+  line: z.string().max(400),
+  voiceKey: z.string().max(300),
+  visemes: z.string().max(4000).optional(),
+  words: z.array(z.strictObject({ word: z.string().max(60), startMs: z.number().min(0), endMs: z.number().min(0) })).max(200).optional(),
+});
+
 export const characterSchema = z.strictObject({
   id,
   name: z.string().min(1).max(40),
@@ -30,6 +55,7 @@ export const characterSchema = z.strictObject({
   }),
   accessories: z.array(z.enum(ACCESSORIES)).max(4).optional(),
   personality: z.string().max(300).optional(),
+  voice: voiceSchema.optional(),
 });
 
 const camera = z.strictObject({
@@ -38,6 +64,10 @@ const camera = z.strictObject({
   from: z.string().optional(),
   motion: z.enum(CAMERA_MOTIONS).optional(),
   intensity: z.number().min(0).max(1).optional(),
+  orbit: z.number().min(-75).max(75).optional(),
+  tilt: z.number().min(-30).max(45).optional(),
+  zoom: z.number().min(0.5).max(2).optional(),
+  shift: z.tuple([z.number().min(-0.5).max(0.5), z.number().min(-0.5).max(0.5)]).optional(),
 });
 
 const gestureId = z.enum(ids(GESTURES));
@@ -49,12 +79,15 @@ const beat = z.strictObject({
   speaker: z.string(),
   line: z.string().min(1).max(220),
   durationMs: z.number().int().min(200).max(30000).optional(),
-  audio: z.string().optional(),
+  audio: z.union([z.string(), beatAudio]).optional(),
   visemes: z.string().optional(),
   expression: expression.optional(),
   gestures: z.array(z.strictObject({ gesture: gestureId, at: sec, actor: z.string().optional(), target: z.string().optional() })).max(6).optional(),
   lookAt: z.string().optional(),
   camera: camera.optional(),
+  facing: z.record(z.string(), z.string()).optional(),
+  rotate: z.record(z.string(), z.number().min(-180).max(180)).optional(),
+  locked: z.array(z.enum(['camera', 'facing', 'gestures'])).max(3).optional(),
   reactions: z.array(z.strictObject({
     character: z.string(), at: sec, expression: expression.optional(), gesture: gestureId.optional(), target: z.string().optional(),
   })).max(6).optional(),
@@ -76,10 +109,13 @@ const scene = z.strictObject({
     expression: expression.optional(),
     facing: z.string().optional(),
     holding: z.strictObject({ R: handheld.optional(), L: handheld.optional() }).optional(),
+    offset: z.tuple([z.number().min(-0.5).max(0.5), z.number().min(-0.5).max(0.5)]).optional(),
+    rotate: z.number().min(-180).max(180).optional(),
   })).min(1).max(4),
   beats: z.array(beat).min(1).max(30),
   overlay: z.strictObject({ headline: z.string().max(60).optional(), subtext: z.string().max(90).optional(), tag: z.string().max(20).optional() }).optional(),
   padAfterMs: z.number().int().min(0).max(5000).optional(),
+  locked: z.array(z.enum(['camera', 'actors'])).max(2).optional(),
 });
 
 const xz = z.tuple([z.number().min(-10).max(10), z.number().min(-10).max(10)]);
@@ -107,8 +143,9 @@ export const environmentSchema = z.strictObject({
 export const episodeSchema = z.strictObject({
   version: z.literal(1),
   kitVersion: z.string(),
-  meta: z.strictObject({ title: z.string().min(1).max(120), fps: z.number().int().min(1).max(60) }),
+  meta: z.strictObject({ title: z.string().min(1).max(120), fps: z.number().int().min(1).max(60), language: z.string().regex(/^[a-z]{2}$/).optional() }),
   style: z.enum(['toy', 'flat']),
+  narrator: z.strictObject({ voice: ttsVoiceSchema }).optional(),
   characters: z.record(z.string(), characterSchema),
   environments: z.record(z.string(), environmentSchema).optional(),
   scenes: z.array(scene).min(1).max(12),

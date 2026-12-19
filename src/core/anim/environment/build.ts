@@ -18,8 +18,8 @@ export interface Environment {
   id: string;
   group: Group;
   spawns: Record<string, Spawn>;
-  /** Pusat & tinggi bidang pandang untuk kamera `wide` tanpa tokoh. */
-  wide: { center: Vector3; viewHeight: number };
+  /** Pusat & tinggi bidang pandang untuk kamera `wide` tanpa tokoh, plus batas ruangan untuk kamera. */
+  wide: { center: Vector3; viewHeight: number; room: { back: number; halfWidth: number } };
   background: string;
   dispose(): void;
 }
@@ -99,7 +99,7 @@ export function createEnvironment(spec: EnvironmentSpec, s: StyleKit): Environme
     id: spec.id,
     group: g,
     spawns,
-    wide: { center: new Vector3(cx, 0.62, cz), viewHeight: 2.0 },
+    wide: { center: new Vector3(cx, 0.62, cz), viewHeight: 2.0, room: { back: wallFront, halfWidth: W / 2 } },
     background: bg,
     dispose() { g.traverse((o) => { (o as { geometry?: { dispose(): void } }).geometry?.dispose(); }); },
   };

@@ -46,6 +46,14 @@ export const TOOLS: readonly ToolInfo[] = [
     internal: true,
   },
   {
+    id: 'anim-director',
+    name: 'Anim Director Lab',
+    description: 'Studio Animasi F2c: ide → naskah → storyboard AI → suara (TTS, rekam + voice conversion) → MP4. Halaman internal tim.',
+    href: '/dev/anim-director/',
+    badge: 'Internal',
+    internal: true,
+  },
+  {
     id: 'anim-kit',
     name: 'Galeri Kit Animasi',
     description: 'Semua tokoh, ekspresi, gerakan, lokasi, dan kamera Studio Animasi — generator tokoh & validasi JSON. Halaman internal tim.',

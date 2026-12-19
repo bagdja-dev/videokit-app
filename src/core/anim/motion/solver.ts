@@ -27,7 +27,10 @@ const SPRING: Record<JointName, [number, number]> = {
 };
 const ROOT_SPRING: [number, number] = [4, 0.85];
 /** Porsi arah pandang yang diambil kepala+badan (sisanya mata). */
-const LOOK_BODY = 0.42;
+/** Bagian toleh yang dikerjakan kepala/leher/dada (sisanya mata). Dipakai juga kamera untuk arah wajah. */
+export const LOOK_BODY = 0.42;
+/** Batas toleh (radian) sebelum dikali LOOK_BODY. */
+export const LOOK_MAX_YAW = 1.1;
 /** Kanal kaki: mengikuti pose dasar (berdiri/duduk) kecuali gesture seluruh badan. */
 const LEG_JOINTS: JointName[] = ['upperLegL', 'lowerLegL', 'footL', 'upperLegR', 'lowerLegR', 'footR'];
 const LEG_CH = LEG_JOINTS.flatMap((j) => [J[j] * 3, J[j] * 3 + 1, J[j] * 3 + 2]);
@@ -259,7 +262,7 @@ export class ActorMotion {
     if (this.opts.raw) return;
     const [yaw, pitch] = this.opts.look(this.lookTarget(t), t);
     // Badan & kepala hanya menoleh sebagian (sisanya oleh mata) agar wajah tetap menghadap kamera — "cheat" kartun.
-    const cy = Math.max(-1.1, Math.min(1.1, yaw)) * LOOK_BODY, cp = Math.max(-0.5, Math.min(0.5, pitch));
+    const cy = Math.max(-LOOK_MAX_YAW, Math.min(LOOK_MAX_YAW, yaw)) * LOOK_BODY, cp = Math.max(-0.5, Math.min(0.5, pitch));
     this.target[J.head * 3 + 1]! += cy * 0.55;
     this.target[J.neck * 3 + 1]! += cy * 0.3;
     this.target[J.chest * 3 + 1]! += cy * 0.15;

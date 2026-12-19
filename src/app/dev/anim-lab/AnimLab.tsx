@@ -48,7 +48,7 @@ function runHashWorker(payload: object): Promise<HashResult> {
 function withAudio(ep: AnimEpisode, audio: Record<string, LineAudio> | null): AnimEpisode {
   const copy = structuredClone(ep);
   for (const s of copy.scenes) for (const b of s.beats) {
-    const a = b.audio ? audio?.[b.audio] : undefined;
+    const a = typeof b.audio === 'string' ? audio?.[b.audio] : undefined;
     if (a) { b.durationMs = a.durationMs; b.visemes = a.visemes; } else delete b.audio;
   }
   return copy;
