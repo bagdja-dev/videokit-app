@@ -116,7 +116,7 @@ export async function renderVideo(spec: RenderSpecV1, sources: RenderSources, op
 
     // 3. Audio (main thread) dikirim per potongan; worker meng-encode sambil jalan.
     const tAudio = performance.now();
-    await renderAudioChunks(spec, src, (c) => send({ type: 'audio-chunk', ...c }, [c.data.buffer]), opts.signal);
+    const loudness = await renderAudioChunks(spec, src, (c) => send({ type: 'audio-chunk', ...c }, [c.data.buffer]), opts.signal);
     send({ type: 'audio-end' });
     const audioMs = performance.now() - tAudio;
 
@@ -129,7 +129,7 @@ export async function renderVideo(spec: RenderSpecV1, sources: RenderSources, op
       stats: {
         totalMs, videoMs: done.videoMs, audioMs,
         realtimeFactor: spec.output.duration_ms / totalMs,
-        bytes: done.bytes, audioCodec: caps.audioCodec,
+        bytes: done.bytes, audioCodec: caps.audioCodec, loudness,
       },
     };
   } catch (e) {

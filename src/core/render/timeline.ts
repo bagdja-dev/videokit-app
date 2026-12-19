@@ -39,6 +39,11 @@ export function validateSpec(spec: RenderSpecV1): SpecIssue[] {
   }
   if (!(o.fps > 0 && o.fps <= 60)) issues.push({ path: 'output.fps', message: 'fps harus 1–60' });
   if (!(o.duration_ms > 0)) issues.push({ path: 'output.duration_ms', message: 'Durasi harus > 0' });
+  if (o.loudness) {
+    const { target_lufs: t, true_peak_db: tp } = o.loudness;
+    if (!(t >= -40 && t <= -5)) issues.push({ path: 'output.loudness.target_lufs', message: 'Target loudness harus −40…−5 LUFS' });
+    if (tp !== undefined && !(tp >= -9 && tp <= 0)) issues.push({ path: 'output.loudness.true_peak_db', message: 'Batas true-peak harus −9…0 dBTP' });
+  }
   if (!HEX.test(o.background_color)) issues.push({ path: 'output.background_color', message: 'Warna harus #RRGGBB' });
 
   const hasBackground = !!spec.background;
@@ -85,6 +90,11 @@ export function validateSpec(spec: RenderSpecV1): SpecIssue[] {
     if (ov.background && !HEX.test(ov.background)) issues.push({ path: `${p}.background`, message: 'Warna harus #RRGGBB' });
   });
   if ((spec.overlays?.length ?? 0) > 1) issues.push({ path: 'overlays', message: 'Versi ini hanya mendukung satu avatar per video' });
+  if (spec.anim_scene) {
+    const a = spec.anim_scene;
+    if (spec.inputs[a.input]?.kind !== 'anim') issues.push({ path: 'anim_scene.input', message: 'Input episode animasi tidak ada' });
+    if (!(a.end_ms > a.start_ms) || a.start_ms < 0 || a.end_ms > o.duration_ms) issues.push({ path: 'anim_scene', message: 'Rentang adegan animasi di luar durasi' });
+  }
   if (spec.subtitles && spec.inputs[spec.subtitles.input]?.kind !== 'subtitle') {
     issues.push({ path: 'subtitles.input', message: 'Input subtitle tidak ada' });
   }

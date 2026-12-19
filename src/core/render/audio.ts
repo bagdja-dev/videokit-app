@@ -3,6 +3,7 @@
 import { backgroundEnvelope } from './envelope';
 import type { AudioTrack, RenderSources, RenderSpecV1 } from './types';
 import { isColorSegment } from './types';
+import { dbToGain, gainToDb, LoudnessMeter, PeakLimiter } from './loudness';
 import { hasVoiceFx, processVoiceBuffer } from './voice-fx';
 
 export const AUDIO_SAMPLE_RATE = 48_000;
@@ -88,56 +89,113 @@ async function schedule(spec: RenderSpecV1, sources: RenderSources): Promise<Sch
   return out;
 }
 
-/** Render audio per potongan CHUNK_SECONDS; memanggil onChunk berurutan dari awal sampai akhir. */
+/** Campur satu potongan [c0, c1) detik dari jadwal → PCM planar stereo. */
+async function mixChunk(plan: Scheduled[], c0: number, c1: number): Promise<AudioChunk> {
+  const frames = Math.round((c1 - c0) * AUDIO_SAMPLE_RATE);
+  const ctx = new OfflineAudioContext(2, frames, AUDIO_SAMPLE_RATE);
+  for (const s of plan) {
+    const sEnd = s.at + s.length;
+    if (sEnd <= c0 || s.at >= c1) continue;
+    const node = ctx.createBufferSource();
+    node.buffer = s.buffer;
+    node.loop = s.loop;
+    const gain = ctx.createGain();
+    gain.gain.value = s.volume;
+    if (s.envelope) {
+      // Amplop dalam waktu lokal potongan; nilai di awal potongan diinterpolasi dari titik global.
+      const local = (tMs: number) => tMs / 1000 - c0;
+      const env = s.envelope;
+      const gainAt = (tMs: number) => {
+        for (let i = 0; i < env.length - 1; i++) {
+          const a = env[i]!, b = env[i + 1]!;
+          if (tMs >= a.t_ms && tMs <= b.t_ms) return b.t_ms === a.t_ms ? b.gain : a.gain + ((b.gain - a.gain) * (tMs - a.t_ms)) / (b.t_ms - a.t_ms);
+        }
+        return env[env.length - 1]!.gain;
+      };
+      gain.gain.setValueAtTime(gainAt(c0 * 1000), 0);
+      for (const p of env) if (p.t_ms > c0 * 1000 && p.t_ms <= c1 * 1000) gain.gain.linearRampToValueAtTime(p.gain, local(p.t_ms));
+      gain.gain.linearRampToValueAtTime(gainAt(c1 * 1000), c1 - c0);
+    }
+    node.connect(gain).connect(ctx.destination);
+    const startLocal = Math.max(0, s.at - c0);
+    const skipped = Math.max(0, c0 - s.at);
+    const dur = Math.min(sEnd, c1) - Math.max(s.at, c0);
+    let offset = s.offset + skipped;
+    if (s.loop && s.buffer.duration > 0) offset %= s.buffer.duration;
+    node.start(startLocal, offset, s.loop ? undefined : dur);
+    if (s.loop) node.stop(startLocal + dur);
+  }
+  const rendered = await ctx.startRendering();
+  const data = new Float32Array(frames * 2);
+  data.set(rendered.getChannelData(0), 0);
+  data.set(rendered.getChannelData(1), frames);
+  return { timestamp: c0, data, frames };
+}
+
+export interface LoudnessReport {
+  /** Loudness terintegrasi mix mentah (LUFS). */
+  inputLufs: number;
+  /** Gain yang diterapkan (dB). */
+  gainDb: number;
+  /** Loudness keluaran setelah gain + limiter (LUFS). */
+  outputLufs: number;
+  /** Reduksi limiter terbesar (dB, ≤ 0). */
+  limiterDb: number;
+  /** Puncak sampel keluaran (dBFS). */
+  peakDb: number;
+}
+
+/** Batas penguatan agar mix yang hampir hening tidak diangkat jadi derau. */
+const MAX_GAIN_DB = 24;
+
+/**
+ * Render audio per potongan CHUNK_SECONDS; memanggil onChunk berurutan dari awal sampai akhir.
+ * Bila `spec.output.loudness` ada: dua tahap — (1) ukur loudness seluruh mix, (2) render ulang dengan satu gain
+ * ke target LUFS + limiter true-peak. Normalisasi hanya di sini (sekali, di mix akhir), bukan per klip.
+ */
 export async function renderAudioChunks(
   spec: RenderSpecV1,
   sources: RenderSources,
   onChunk: (chunk: AudioChunk) => Promise<void> | void,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<LoudnessReport | undefined> {
   const plan = await schedule(spec, sources);
   const durationS = spec.output.duration_ms / 1000;
-  for (let c0 = 0; c0 < durationS - 1e-9; c0 += CHUNK_SECONDS) {
-    signal?.throwIfAborted();
-    const c1 = Math.min(durationS, c0 + CHUNK_SECONDS);
-    const frames = Math.round((c1 - c0) * AUDIO_SAMPLE_RATE);
-    const ctx = new OfflineAudioContext(2, frames, AUDIO_SAMPLE_RATE);
-    for (const s of plan) {
-      const sEnd = s.at + s.length;
-      if (sEnd <= c0 || s.at >= c1) continue;
-      const node = ctx.createBufferSource();
-      node.buffer = s.buffer;
-      node.loop = s.loop;
-      const gain = ctx.createGain();
-      gain.gain.value = s.volume;
-      if (s.envelope) {
-        // Amplop dalam waktu lokal potongan; nilai di awal potongan diinterpolasi dari titik global.
-        const local = (tMs: number) => tMs / 1000 - c0;
-        const env = s.envelope;
-        const gainAt = (tMs: number) => {
-          for (let i = 0; i < env.length - 1; i++) {
-            const a = env[i]!, b = env[i + 1]!;
-            if (tMs >= a.t_ms && tMs <= b.t_ms) return b.t_ms === a.t_ms ? b.gain : a.gain + ((b.gain - a.gain) * (tMs - a.t_ms)) / (b.t_ms - a.t_ms);
-          }
-          return env[env.length - 1]!.gain;
-        };
-        gain.gain.setValueAtTime(gainAt(c0 * 1000), 0);
-        for (const p of env) if (p.t_ms > c0 * 1000 && p.t_ms <= c1 * 1000) gain.gain.linearRampToValueAtTime(p.gain, local(p.t_ms));
-        gain.gain.linearRampToValueAtTime(gainAt(c1 * 1000), c1 - c0);
-      }
-      node.connect(gain).connect(ctx.destination);
-      const startLocal = Math.max(0, s.at - c0);
-      const skipped = Math.max(0, c0 - s.at);
-      const dur = Math.min(sEnd, c1) - Math.max(s.at, c0);
-      let offset = s.offset + skipped;
-      if (s.loop && s.buffer.duration > 0) offset %= s.buffer.duration;
-      node.start(startLocal, offset, s.loop ? undefined : dur);
-      if (s.loop) node.stop(startLocal + dur);
+  const ranges: [number, number][] = [];
+  for (let c0 = 0; c0 < durationS - 1e-9; c0 += CHUNK_SECONDS) ranges.push([c0, Math.min(durationS, c0 + CHUNK_SECONDS)]);
+  const loud = spec.output.loudness;
+  if (!loud) {
+    for (const [c0, c1] of ranges) {
+      signal?.throwIfAborted();
+      await onChunk(await mixChunk(plan, c0, c1));
     }
-    const rendered = await ctx.startRendering();
-    const data = new Float32Array(frames * 2);
-    data.set(rendered.getChannelData(0), 0);
-    data.set(rendered.getChannelData(1), frames);
-    await onChunk({ timestamp: c0, data, frames });
+    return undefined;
   }
+
+  // Tahap 1: ukur.
+  const meter = new LoudnessMeter(AUDIO_SAMPLE_RATE);
+  for (const [c0, c1] of ranges) {
+    signal?.throwIfAborted();
+    const c = await mixChunk(plan, c0, c1);
+    meter.push(c.data, c.frames);
+  }
+  const inputLufs = meter.integrated();
+  const gainDb = Number.isFinite(inputLufs) ? Math.min(MAX_GAIN_DB, loud.target_lufs - inputLufs) : 0;
+  const gain = dbToGain(gainDb);
+
+  // Tahap 2: gain + limiter, keluaran diukur ulang untuk laporan.
+  const limiter = new PeakLimiter(AUDIO_SAMPLE_RATE, loud.true_peak_db ?? -1);
+  const outMeter = new LoudnessMeter(AUDIO_SAMPLE_RATE);
+  const emit = async (c: AudioChunk | null) => { if (c) { outMeter.push(c.data, c.frames); await onChunk(c); } };
+  for (const [c0, c1] of ranges) {
+    signal?.throwIfAborted();
+    const c = await mixChunk(plan, c0, c1);
+    if (gain !== 1) for (let i = 0; i < c.data.length; i++) c.data[i]! *= gain;
+    await emit(limiter.push(c));
+  }
+  await emit(limiter.flush());
+  return {
+    inputLufs, gainDb, outputLufs: outMeter.integrated(), limiterDb: limiter.maxReductionDb,
+    peakDb: outMeter.samplePeak > 0 ? gainToDb(outMeter.samplePeak) : -Infinity,
+  };
 }

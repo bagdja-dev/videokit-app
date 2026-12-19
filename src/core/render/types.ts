@@ -3,8 +3,8 @@
 
 export type Fit = 'cover' | 'contain' | 'blur';
 export type Underflow = 'freeze' | 'loop';
-/** `avatar` = file .vrm, `motion` = motion track v1 (tool Avatar Rekam). */
-export type InputKind = 'video' | 'image' | 'audio' | 'subtitle' | 'avatar' | 'motion';
+/** `avatar` = file .vrm, `motion` = motion track v1 (tool Avatar Rekam), `anim` = episode JSON (Studio Animasi). */
+export type InputKind = 'video' | 'image' | 'audio' | 'subtitle' | 'avatar' | 'motion' | 'anim';
 
 export interface RenderOutput {
   width: number;
@@ -12,6 +12,12 @@ export interface RenderOutput {
   fps: number;
   duration_ms: number;
   background_color: string;
+  /**
+   * Normalisasi loudness mix akhir (opsional; default mati = mix apa adanya seperti sebelumnya).
+   * Dua tahap: ukur loudness terintegrasi BS.1770 seluruh mix → satu gain ke `target_lufs` + limiter true-peak.
+   * Studio Animasi memakai −14 LUFS / −1 dBTP (acuan YouTube/TikTok).
+   */
+  loudness?: { target_lufs: number; true_peak_db?: number };
 }
 
 export interface RenderInput {
@@ -141,6 +147,16 @@ export interface AvatarOverlay {
   calibration?: { head: { pitch: number; yaw: number; roll: number }; rest: Record<string, number> };
 }
 
+/**
+ * Lapisan adegan animasi 3D (plan/videokit/animation-studio): episode JSON dirender three.js per frame, layar penuh,
+ * di atas segmen video dan di bawah avatar & subtitle. Hanya executor browser (seperti avatar, AV-D5 / P7).
+ */
+export interface AnimSceneLayer {
+  input: string;
+  start_ms: number;
+  end_ms: number;
+}
+
 export interface RenderSpecV1 {
   spec_version: 1;
   output: RenderOutput;
@@ -150,6 +166,7 @@ export interface RenderSpecV1 {
   audio_tracks: AudioTrack[];
   subtitles?: { input: string; font_set: string };
   overlays?: AvatarOverlay[];
+  anim_scene?: AnimSceneLayer;
 }
 
 /** Sumber input untuk executor browser: Blob/File lokal (tanpa upload) atau URL. */
@@ -173,7 +190,12 @@ export interface RenderResult {
     realtimeFactor: number;
     bytes: number;
     audioCodec: 'aac' | 'opus';
+    /** Ada bila `output.loudness` dinyalakan. */
+    loudness?: LoudnessReport;
   };
 }
+
+export type { LoudnessReport } from './audio';
+import type { LoudnessReport } from './audio';
 
 export const isColorSegment = (s: VideoSegment): s is ColorSegment => 'color' in s;
