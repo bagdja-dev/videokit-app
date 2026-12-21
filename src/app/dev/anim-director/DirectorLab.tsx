@@ -30,6 +30,7 @@ import {
 import {
   ANIM_OUTPUT_FORMATS, ANIM_OUTPUT_PRESETS, useAnimPreview, type AnimOutputPreset, type RenderResult,
 } from '@/features/anim-studio/preview';
+import { directorDownloadFilename } from '@/features/anim-studio/download-name';
 import { acceptSpoken, recordBeat, runVoiceJob, type ScriptCheck } from '@/features/anim-studio/voice-runner';
 import { beatCamera, setBeatCamera, setEpisodeOverlay } from '@/core/anim/editor';
 import { castUsage, dropCharacter, MAX_CAST, objectCastId, objectCharacterFromTemplate, putCharacter, removeBlocker } from '@/core/anim/cast';
@@ -1094,7 +1095,8 @@ export default function DirectorLab() {
               <div className={styles.result}>
                 <video src={result.url} controls playsInline className={styles.video} />
                 <p className="vk-muted">{result.text}</p>
-                <a className="vk-btn" href={result.url} download="anim-director.mp4">Unduh MP4</a>
+                <a className="vk-btn" href={result.url}
+                  download={directorDownloadFilename(overlaySettings.tag, overlaySettings.headline, episode?.meta.title)}>Unduh MP4</a>
               </div>
             )}
             {episode && (
