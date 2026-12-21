@@ -2,6 +2,7 @@
 // Kode SAMA untuk pratinjau (main thread) dan render (compositor worker). Deterministik: hanya fungsi dari t.
 import type { CompiledEpisode } from './timeline';
 import { sceneAt } from './timeline';
+import { OVERLAY_FONT_SIZE_DEFAULTS, OVERLAY_POSITION_DEFAULTS } from './types';
 
 export const OVERLAY_FONT = 'AnimPoppins';
 const FONT_URL = '/fonts/latin-v1/Poppins-Bold.ttf';
@@ -44,58 +45,86 @@ export function drawOverlay(ctx: Ctx, ep: CompiledEpisode, tMs: number, W: numbe
   const fade = Math.min(1, out / 200);
   if (appear <= 0 || fade <= 0) return;
   const u = W / 1080;
+  const horizontal = o.position?.horizontal ?? OVERLAY_POSITION_DEFAULTS.horizontal;
+  const vertical = o.position?.vertical ?? OVERLAY_POSITION_DEFAULTS.vertical;
+  const x = horizontal === 'left' ? W * 0.08 : horizontal === 'right' ? W * 0.92 : W / 2;
+  const tagSize = Math.round((o.fontSize?.tag ?? OVERLAY_FONT_SIZE_DEFAULTS.tag) * u);
+  const headlineSize = Math.round((o.fontSize?.headline ?? OVERLAY_FONT_SIZE_DEFAULTS.headline) * u);
+  const subtextSize = Math.round((o.fontSize?.subtext ?? OVERLAY_FONT_SIZE_DEFAULTS.subtext) * u);
+  const tagPaddingX = 12 * u;
+  const tagPaddingY = 8 * u;
+  const tagPillHeight = tagSize + tagPaddingY * 2;
+  const tagAdvance = tagPillHeight + 20 * u;
+
   ctx.save();
   ctx.globalAlpha = fade;
-  ctx.textAlign = 'center';
+  ctx.textAlign = horizontal;
   ctx.textBaseline = 'top';
-  // Zona aman atas 9:16 (hindari UI platform di 10% atas).
-  let y = H * 0.11;
-  if (o.tag) {
-    ctx.font = `700 ${Math.round(34 * u)}px ${OVERLAY_FONT}, sans-serif`;
-    const tw = ctx.measureText(o.tag.toUpperCase()).width + 40 * u;
+  const tagText = o.tag?.toUpperCase();
+  let headlineLines: string[] = [];
+  if (o.headline) {
+    ctx.font = `700 ${headlineSize}px ${OVERLAY_FONT}, sans-serif`;
+    headlineLines = wrapLines(ctx, o.headline, W * 0.84);
+  }
+  let subtextLines: string[] = [];
+  if (o.subtext) {
+    ctx.font = `700 ${subtextSize}px ${OVERLAY_FONT}, sans-serif`;
+    subtextLines = wrapLines(ctx, o.subtext, W * 0.8);
+  }
+  const tagHeight = tagText ? tagAdvance : 0;
+  const headlineHeight = headlineLines.length ? headlineLines.length * headlineSize * 1.12 + 10 * u : 0;
+  const subtextHeight = subtextLines.length ? subtextLines.length * (subtextSize + 22 * u) : 0;
+  const blockHeight = tagHeight + headlineHeight + subtextHeight;
+  // Top keeps the existing safe-zone default; center and bottom anchor the complete text block.
+  let y = vertical === 'top' ? H * 0.11
+    : vertical === 'center' ? (H - blockHeight) / 2
+      : H * 0.89 - blockHeight;
+  y = Math.max(4 * u, y);
+  const boxX = (width: number) => horizontal === 'left' ? x : horizontal === 'right' ? x - width : x - width / 2;
+
+  if (tagText) {
+    ctx.font = `700 ${tagSize}px ${OVERLAY_FONT}, sans-serif`;
+    const tw = ctx.measureText(tagText).width + tagPaddingX * 2;
     const s = Math.min(1, appear * 1.4);
     ctx.globalAlpha = fade * s;
     ctx.fillStyle = '#d22630';
-    roundRect(ctx, (W - tw) / 2, y, tw, 56 * u, 28 * u);
+    roundRect(ctx, boxX(tw), y, tw, tagPillHeight, tagPillHeight / 2);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(o.tag.toUpperCase(), W / 2, y + 10 * u);
-    y += 76 * u;
+    ctx.fillText(tagText, x, y + tagPaddingY);
+    y += tagAdvance;
   }
   if (o.headline) {
-    const size = Math.round(68 * u);
-    ctx.font = `700 ${size}px ${OVERLAY_FONT}, sans-serif`;
-    const lines = wrapLines(ctx, o.headline, W * 0.84);
+    ctx.font = `700 ${headlineSize}px ${OVERLAY_FONT}, sans-serif`;
     const scale = easeOutBack(Math.min(1, appear));
     ctx.globalAlpha = fade * Math.min(1, appear * 2);
     ctx.lineJoin = 'round';
-    for (const line of lines) {
+    for (const line of headlineLines) {
       ctx.save();
-      ctx.translate(W / 2, y + size / 2);
+      ctx.translate(x, y + headlineSize / 2);
       ctx.scale(scale, scale);
       ctx.lineWidth = 14 * u;
       ctx.strokeStyle = '#1a1416';
-      ctx.strokeText(line, 0, -size / 2);
+      ctx.strokeText(line, 0, -headlineSize / 2);
       ctx.fillStyle = '#ffd43b';
-      ctx.fillText(line, 0, -size / 2);
+      ctx.fillText(line, 0, -headlineSize / 2);
       ctx.restore();
-      y += size * 1.12;
+      y += headlineSize * 1.12;
     }
     y += 10 * u;
   }
   if (o.subtext) {
-    const size = Math.round(40 * u);
-    ctx.font = `700 ${size}px ${OVERLAY_FONT}, sans-serif`;
+    ctx.font = `700 ${subtextSize}px ${OVERLAY_FONT}, sans-serif`;
     const a2 = Math.min(1, Math.max(0, (local - 250) / 300));
     ctx.globalAlpha = fade * a2;
-    for (const line of wrapLines(ctx, o.subtext, W * 0.8)) {
+    for (const line of subtextLines) {
       const tw = ctx.measureText(line).width + 32 * u;
       ctx.fillStyle = 'rgba(26,20,22,0.72)';
-      roundRect(ctx, (W - tw) / 2, y - 6 * u, tw, size + 16 * u, 12 * u);
+      roundRect(ctx, boxX(tw), y - 6 * u, tw, subtextSize + 16 * u, 12 * u);
       ctx.fill();
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(line, W / 2, y + 2 * u);
-      y += size + 22 * u;
+      ctx.fillText(line, x, y + 2 * u);
+      y += subtextSize + 22 * u;
     }
   }
   ctx.restore();

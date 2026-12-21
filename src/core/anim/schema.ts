@@ -7,9 +7,11 @@ import { LIGHTING_PRESETS, PROPS } from './environment/catalog';
 import { GESTURES } from './motion/library';
 import { JOINT_LIMITS, poseViolations } from './motion/limits';
 import { checkEpisode } from './timeline';
+import { objectTemplateSchema } from './object-template';
 import type { AnimEpisode, CharacterSpec, EnvironmentSpec, Pose } from './types';
 import {
-  ACCESSORIES, BOTTOMS, BUILDS, CAMERA_MOTIONS, CAMERA_PRESETS, EASES, EXPRESSIONS, FACIAL_HAIR, HAIR_STYLES, JOINTS, SHOES, TOPS,
+  ACCESSORIES, BOTTOMS, BUILDS, CAMERA_MOTIONS, CAMERA_PRESETS, EASES, EXPRESSIONS, FACIAL_HAIR, HAIR_STYLES, JOINTS, OBJECT_ACTIONS,
+  OVERLAY_ALIGNMENTS, OVERLAY_VERTICAL_POSITIONS, SHOES, TOPS,
 } from './types';
 
 const ids = <T extends { id: string }>(xs: readonly T[]) => xs.map((x) => x.id) as [string, ...string[]];
@@ -56,6 +58,7 @@ export const characterSchema = z.strictObject({
   accessories: z.array(z.enum(ACCESSORIES)).max(4).optional(),
   personality: z.string().max(300).optional(),
   voice: voiceSchema.optional(),
+  objectTemplate: objectTemplateSchema.optional(),
 });
 
 const camera = z.strictObject({
@@ -74,6 +77,20 @@ const gestureId = z.enum(ids(GESTURES));
 const expression = z.enum(EXPRESSIONS);
 const hand = z.enum(['R', 'L']);
 const handheld = z.enum(PROPS.filter((p) => p.handheld).map((p) => p.id) as [string, ...string[]]);
+const overlaySchema = z.strictObject({
+  headline: z.string().max(60).optional(),
+  subtext: z.string().max(90).optional(),
+  tag: z.string().max(20).optional(),
+  fontSize: z.strictObject({
+    tag: z.number().int().min(14).max(64).optional(),
+    headline: z.number().int().min(28).max(120).optional(),
+    subtext: z.number().int().min(18).max(80).optional(),
+  }).optional(),
+  position: z.strictObject({
+    horizontal: z.enum(OVERLAY_ALIGNMENTS).optional(),
+    vertical: z.enum(OVERLAY_VERTICAL_POSITIONS).optional(),
+  }).optional(),
+});
 
 const beat = z.strictObject({
   speaker: z.string(),
@@ -83,11 +100,15 @@ const beat = z.strictObject({
   visemes: z.string().optional(),
   expression: expression.optional(),
   gestures: z.array(z.strictObject({ gesture: gestureId, at: sec, actor: z.string().optional(), target: z.string().optional() })).max(6).optional(),
+  objectActions: z.array(z.union([
+    z.strictObject({ animationId: id, at: sec, actor: z.string().optional() }),
+    z.strictObject({ action: z.enum(OBJECT_ACTIONS), at: sec, actor: z.string().optional() }),
+  ])).max(8).optional(),
   lookAt: z.string().optional(),
   camera: camera.optional(),
   facing: z.record(z.string(), z.string()).optional(),
   rotate: z.record(z.string(), z.number().min(-180).max(180)).optional(),
-  locked: z.array(z.enum(['camera', 'facing', 'gestures'])).max(3).optional(),
+  locked: z.array(z.enum(['camera', 'facing', 'gestures', 'objectActions'])).max(4).optional(),
   reactions: z.array(z.strictObject({
     character: z.string(), at: sec, expression: expression.optional(), gesture: gestureId.optional(), target: z.string().optional(),
   })).max(6).optional(),
@@ -111,9 +132,10 @@ const scene = z.strictObject({
     holding: z.strictObject({ R: handheld.optional(), L: handheld.optional() }).optional(),
     offset: z.tuple([z.number().min(-0.5).max(0.5), z.number().min(-0.5).max(0.5)]).optional(),
     rotate: z.number().min(-180).max(180).optional(),
+    headRotate: z.number().min(-45).max(45).optional(),
   })).min(1).max(4),
   beats: z.array(beat).min(1).max(30),
-  overlay: z.strictObject({ headline: z.string().max(60).optional(), subtext: z.string().max(90).optional(), tag: z.string().max(20).optional() }).optional(),
+  overlay: overlaySchema.optional(),
   padAfterMs: z.number().int().min(0).max(5000).optional(),
   locked: z.array(z.enum(['camera', 'actors'])).max(2).optional(),
 });
@@ -148,6 +170,7 @@ export const episodeSchema = z.strictObject({
   narrator: z.strictObject({ voice: ttsVoiceSchema }).optional(),
   characters: z.record(z.string(), characterSchema),
   environments: z.record(z.string(), environmentSchema).optional(),
+  overlay: overlaySchema.optional(),
   scenes: z.array(scene).min(1).max(12),
   bgm: z.strictObject({ id: z.enum(ids(BGM)), volume: z.number().min(0).max(2).optional() }).optional(),
   debug: z.strictObject({ rawMotion: z.boolean().optional() }).optional(),

@@ -2,10 +2,27 @@
 // editor F3. Jumlah pemeran bebas 1–MAX_CAST; per scene tetap 1–4 tokoh (aturan storyboard).
 import type { AnimScript } from './director/prompt';
 import type { AnimEpisode, CharacterSpec } from './types';
+import type { ObjectTemplate } from './object-template';
 import { NARRATOR } from './types';
 
 export const MIN_CAST = 1;
 export const MAX_CAST = 8;
+
+export const objectCastId = (documentId: string) => `object_${documentId.toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 53)}`;
+
+export function objectCharacterFromTemplate(
+  base: CharacterSpec, documentId: string, name: string, template: ObjectTemplate,
+): CharacterSpec {
+  const character = structuredClone(base);
+  delete character.voice;
+  return {
+    ...character,
+    id: objectCastId(documentId),
+    name: name.slice(0, 40),
+    personality: `Template ${template.species}`,
+    objectTemplate: structuredClone(template),
+  };
+}
 
 /** Di mana tokoh dipakai: baris naskah dan scene storyboard (sebagai aktor atau pembicara). */
 export interface CastUsage {

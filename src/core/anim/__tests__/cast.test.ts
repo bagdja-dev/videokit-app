@@ -1,9 +1,10 @@
 // Tambah / hapus pemeran sketsa (jumlah pemeran bebas 1–MAX_CAST).
 import { describe, expect, it } from 'vitest';
-import { castUsage, characterFrom, characterIdFor, dropCharacter, putCharacter, removeBlocker } from '../cast';
+import { castUsage, characterFrom, characterIdFor, dropCharacter, objectCharacterFromTemplate, objectCastId, putCharacter, removeBlocker } from '../cast';
 import type { AnimScript } from '../director/prompt';
 import { f1Episode, F1_CHARACTERS } from '../samples/f1-satire';
 import { validateCharacter, validateEpisode } from '../schema';
+import { OBJECT_TEMPLATE_EXAMPLES } from '../object-template';
 
 const script: AnimScript = {
   title: 'Uji',
@@ -28,6 +29,13 @@ describe('pemeran', () => {
     expect(ch).toMatchObject({ id: 'char_bu_ratna', name: 'Bu Ratna', outfit: tpl.outfit });
     expect(ch.voice).toBeUndefined();
     expect(validateCharacter(ch).issues).toEqual([]);
+  });
+
+  it('membungkus template objek menjadi pemeran episode yang lolos skema', () => {
+    const animal = objectCharacterFromTemplate(F1_CHARACTERS.char_dimas!, 'doc-123', 'Kucing', OBJECT_TEMPLATE_EXAMPLES.kucing);
+    expect(animal.id).toBe(objectCastId('doc-123'));
+    expect(animal.objectTemplate?.species).toBe('kucing');
+    expect(validateCharacter(animal).ok).toBe(true);
   });
 
   it('menahan hapus tokoh yang masih dipakai naskah / storyboard atau pemeran terakhir', () => {

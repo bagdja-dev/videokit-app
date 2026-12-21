@@ -259,6 +259,7 @@ export class ActorMotion {
     this.target.set(this.tmpPose, 0);
     this.target.set(this.tmpRoot, ROOT);
     this.applyAim(t);
+    this.target[J.head * 3 + 1]! += ((this.actor.headRotate ?? 0) * Math.PI) / 180;
     if (this.opts.raw) return;
     const [yaw, pitch] = this.opts.look(this.lookTarget(t), t);
     // Badan & kepala hanya menoleh sebagian (sisanya oleh mata) agar wajah tetap menghadap kamera — "cheat" kartun.
@@ -390,7 +391,7 @@ export class ActorMotion {
     const headYaw = joints.head[1] + joints.neck[1] + joints.chest[1];
     const headPitch = joints.head[0] + joints.neck[0];
     const gaze: [number, number] = [
-      Math.max(-1, Math.min(1, (yaw - headYaw) / 0.6)),
+      this.actor.headRotate === undefined ? Math.max(-1, Math.min(1, (yaw - headYaw) / 0.6)) : 0,
       Math.max(-1, Math.min(1, (pitch - headPitch) / 0.4)),
     ];
     return { joints, root, stretch, expression: this.expressionAt(t), mouth: this.mouthAt(t), blink: raw ? 0 : this.blinkAt(t), gaze };

@@ -4,11 +4,12 @@
 // mengunci bagiannya (AS-D18). Dipakai lab /dev/anim-director/ dan nanti editor F3 ③ Poles.
 import { type ReactNode, useMemo } from 'react';
 import {
-  beatCamera, bodyYawAt, setBeatCamera, setBeatFacing, setBeatGestures, setBeatRotate, setSceneActor, unlockBeat, unlockScene,
+  beatCamera, bodyYawAt, setBeatCamera, setBeatFacing, setBeatGestures, setBeatObjectActions, setBeatRotate, setSceneActor, unlockBeat, unlockScene,
 } from '@/core/anim/editor';
 import { resolveLocation, spawnsOf } from '@/core/anim/environment/catalog';
+import { OBJECT_ACTION_LABELS, objectTemplateMovementOptions, type ObjectMovementOption } from '@/core/anim/object-template';
 import { CAMERA_DESCRIPTIONS, CAMERA_MOTION_DESCRIPTIONS, registry } from '@/core/anim/registry';
-import type { AnimEpisode, BeatGesture, CameraSpec } from '@/core/anim/types';
+import type { AnimEpisode, BeatGesture, CameraSpec, ObjectActionCue } from '@/core/anim/types';
 import { CAMERA_MOTIONS, CAMERA_PRESETS, NARRATOR } from '@/core/anim/types';
 import styles from './BeatInspector.module.css';
 
@@ -31,14 +32,25 @@ export interface BeatInspectorProps {
   onTab: (tab: InspectorTab) => void;
   onChange: (next: AnimEpisode) => void;
   speakerName: (id: string) => string;
+  onSave: () => void;
+  saveLabel: string;
+  saveDisabled: boolean;
   /** Isi tab Suara (perekam, buat ulang, cek naskah): disediakan halaman karena butuh layanan suara. */
   voice: ReactNode;
 }
 
-export default function BeatInspector({ episode, scene: si, beat: bi, durationSec, tab, onTab, onChange, speakerName, voice }: BeatInspectorProps) {
+export default function BeatInspector({
+  episode, scene: si, beat: bi, durationSec, tab, onTab, onChange, speakerName, onSave, saveLabel, saveDisabled, voice,
+}: BeatInspectorProps) {
   const sc = episode.scenes[si]!;
   const b = sc.beats[bi]!;
   const cast = sc.actors.map((a) => a.character);
+  const objectActors = cast.filter((id) => !!episode.characters[id]?.objectTemplate);
+  const objectActionOptions: Record<string, readonly ObjectMovementOption[]> = {};
+  for (const id of objectActors) {
+    const template = episode.characters[id]?.objectTemplate;
+    if (template) objectActionOptions[id] = objectTemplateMovementOptions(template);
+  }
 
   return (
     <div className={styles.inspector}>
@@ -55,18 +67,26 @@ export default function BeatInspector({ episode, scene: si, beat: bi, durationSe
       {tab === 'gerak' && (
         <GestureTab
           gestures={b.gestures ?? []} speaker={b.speaker} cast={cast} durationSec={durationSec} locked={!!b.locked?.includes('gestures')}
+          objectActions={b.objectActions ?? []} objectActors={objectActors} objectActionOptions={objectActionOptions}
+          objectActionsLocked={!!b.locked?.includes('objectActions')}
           speakerName={speakerName}
           onChange={(g) => onChange(setBeatGestures(episode, si, bi, g))}
           onUnlock={() => onChange(unlockBeat(episode, si, bi, 'gestures'))}
+          onObjectActionsChange={(actions) => onChange(setBeatObjectActions(episode, si, bi, actions))}
+          onObjectActionsUnlock={() => onChange(unlockBeat(episode, si, bi, 'objectActions'))}
         />
       )}
+      <div className={`${styles.body} ${styles.row}`}>
+        <button className="vk-btn" disabled={saveDisabled} onClick={onSave}>{saveLabel}</button>
+      </div>
     </div>
   );
 }
 
 function lockMark(tab: InspectorTab, beat?: string[], scene?: string[]): string {
   if (tab === 'suara') return '';
-  const on = tab === 'kamera' ? beat?.includes('camera') : tab === 'aktor' ? beat?.includes('facing') || scene?.includes('actors') : beat?.includes('gestures');
+  const on = tab === 'kamera' ? beat?.includes('camera') : tab === 'aktor' ? beat?.includes('facing') || scene?.includes('actors')
+    : beat?.includes('gestures') || beat?.includes('objectActions');
   return on ? ' 🔒' : '';
 }
 
@@ -169,8 +189,8 @@ function ActorTab({ episode, si, bi, onChange, speakerName }: TabProps) {
   return (
     <div className={styles.body}>
       <p className="vk-muted">
-        Posisi, pose & putar scene berlaku sepanjang scene; &quot;putar di beat ini&quot; hanya untuk kalimat ini. Putar: 0° = menghadap
-        kamera, + = ke kanan layar. Tanpa diatur, tokoh otomatis menghadap pembicara.
+        Posisi, pose, putar badan & kepala berlaku sepanjang scene; &quot;putar di beat ini&quot; hanya untuk kalimat ini.
+        Tanpa diatur, tokoh otomatis menghadap pembicara.
       </p>
       {sc.locked?.includes('actors') && <LockNote text="Penempatan tokoh scene ini diatur manual" onUnlock={() => onChange(unlockScene(episode, si, 'actors'))} />}
       {b.locked?.includes('facing') && <LockNote text="Putar badan di beat ini diatur manual" onUnlock={() => onChange(unlockBeat(episode, si, bi, 'facing'))} />}
@@ -201,6 +221,8 @@ function ActorTab({ episode, si, bi, onChange, speakerName }: TabProps) {
                 seated={pose === 'duduk'}
                 onChange={(v) => onChange(setSceneActor(episode, si, a.character, { rotate: v }))}
                 onAuto={() => onChange(setSceneActor(episode, si, a.character, { rotate: undefined, facing: undefined }))} />
+              <Slider label="Putar kepala" unit="°" min={-45} max={45} step={1} value={a.headRotate ?? 0}
+                onChange={(v) => onChange(setSceneActor(episode, si, a.character, { headRotate: v }))} />
               <Turn label="Putar di beat ini" value={b.rotate?.[a.character]} auto={bodyYawAt(episode, si, bi, a.character)}
                 seated={pose === 'duduk'} autoLabel="ikut scene"
                 onChange={(v) => onChange(setBeatRotate(episode, si, bi, a.character, v))}
@@ -246,9 +268,13 @@ function Turn({ label, value, auto, seated, autoLabel = 'otomatis', onChange, on
 
 const GESTURES = registry.gestures;
 
-function GestureTab({ gestures, speaker, cast, durationSec, locked, onChange, onUnlock, speakerName }: {
+function GestureTab({ gestures, speaker, cast, durationSec, locked, objectActions, objectActors, objectActionOptions, objectActionsLocked,
+  onChange, onUnlock, onObjectActionsChange, onObjectActionsUnlock, speakerName }: {
   gestures: BeatGesture[]; speaker: string; cast: string[]; durationSec: number; locked: boolean;
-  onChange: (g: BeatGesture[]) => void; onUnlock: () => void; speakerName: (id: string) => string;
+  objectActions: ObjectActionCue[]; objectActors: string[]; objectActionOptions: Record<string, readonly ObjectMovementOption[]>; objectActionsLocked: boolean;
+  onChange: (g: BeatGesture[]) => void; onUnlock: () => void;
+  onObjectActionsChange: (actions: ObjectActionCue[]) => void; onObjectActionsUnlock: () => void;
+  speakerName: (id: string) => string;
 }) {
   const narrator = speaker === NARRATOR;
   const set = (i: number, patch: Partial<BeatGesture>) => onChange(gestures.map((g, j) => {
@@ -296,6 +322,98 @@ function GestureTab({ gestures, speaker, cast, durationSec, locked, onChange, on
       <button className="vk-btn vk-btn-ghost" onClick={() => onChange([...gestures, {
         gesture: GESTURES[0]!.id, at: 0, ...(narrator ? { actor: cast[0] } : {}),
       }])}>+ Tambah gesture</button>
+      {objectActors.length > 0 && (
+        <ObjectActionEditor
+          actions={objectActions}
+          actors={objectActors}
+          actionOptions={objectActionOptions}
+          speaker={speaker}
+          durationSec={durationSec}
+          locked={objectActionsLocked}
+          speakerName={speakerName}
+          onChange={onObjectActionsChange}
+          onUnlock={onObjectActionsUnlock}
+        />
+      )}
     </div>
+  );
+}
+
+function ObjectActionEditor({ actions, actors, actionOptions, speaker, durationSec, locked, speakerName, onChange, onUnlock }: {
+  actions: ObjectActionCue[]; actors: string[]; speaker: string; durationSec: number; locked: boolean;
+  actionOptions: Record<string, readonly ObjectMovementOption[]>;
+  speakerName: (id: string) => string; onChange: (actions: ObjectActionCue[]) => void; onUnlock: () => void;
+}) {
+  const max = Math.max(0.5, Math.round(durationSec * 10) / 10);
+  const actionableActors = actors.filter((actor) => (actionOptions[actor]?.length ?? 0) > 0);
+  const defaultActor = actionableActors.includes(speaker) ? speaker : actionableActors[0];
+  const movementsFor = (actor: string) => actionOptions[actor] ?? [];
+  const defaultMovement = defaultActor
+    ? movementsFor(defaultActor).find((movement) => movement.kind === 'legacy' && movement.action === 'walk') ?? movementsFor(defaultActor)[0]
+    : undefined;
+  const selectMovement = (index: number, movement: ObjectMovementOption, actor: string) => onChange(actions.map((cue, i) => {
+    if (i !== index) return cue;
+    const base = { at: cue.at, ...(actor !== speaker ? { actor } : {}) };
+    return movement.kind === 'animation'
+      ? { ...base, animationId: movement.animationId }
+      : { ...base, action: movement.action };
+  }));
+  const setTime = (index: number, at: number) => onChange(actions.map((cue, i) => i === index ? { ...cue, at } : cue));
+
+  return (
+    <section className={styles.body} aria-label="Gerakan hewan atau objek">
+      <h3>Gerakan hewan / objek</h3>
+      <p className="vk-muted">Pilih gerakan yang sudah disimpan di template Galeri. Gerakan dimulai pada waktu yang dipilih dan berlangsung sampai gerakan berikutnya.</p>
+      {locked && <LockNote text="Action objek beat ini diatur manual" onUnlock={onUnlock} />}
+      {!actions.length && <p className="vk-muted">Belum ada gerakan untuk hewan/objek pada beat ini.</p>}
+      {!actionableActors.length && <p className="vk-muted">Belum ada gerakan tersimpan untuk pemeran hewan/objek di Galeri Kit.</p>}
+      <ol className={styles.gestures}>
+        {actions.map((cue, i) => {
+          const actor = cue.actor ?? (actors.includes(speaker) ? speaker : actors[0] ?? '');
+          const movements = movementsFor(actor);
+          const currentValue = 'animationId' in cue ? `animation:${cue.animationId}` : `preset:${cue.action}`;
+          const movementUnavailable = !movements.some((movement) => movement.value === currentValue);
+          const currentLabel = 'animationId' in cue ? cue.animationId : OBJECT_ACTION_LABELS[cue.action];
+          return (
+            <li key={`${cue.actor ?? speaker}-${cue.at}-${i}`}>
+              <div className={styles.grid}>
+                <label>Tokoh
+                  <select value={actor}
+                    onChange={(e) => {
+                      const nextActor = e.target.value;
+                      const nextMovements = movementsFor(nextActor);
+                      const nextMovement = nextMovements.find((movement) => movement.value === currentValue) ?? nextMovements[0];
+                      if (nextMovement) selectMovement(i, nextMovement, nextActor);
+                    }}>
+                    {movementUnavailable && <option value={actor} disabled>{speakerName(actor)} · gerakan tidak tersedia</option>}
+                    {actionableActors.map((candidate) => <option key={candidate} value={candidate}>{speakerName(candidate)}</option>)}
+                  </select>
+                </label>
+                <label>Gerakan
+                  <select value={currentValue} onChange={(e) => {
+                    const selected = movements.find((movement) => movement.value === e.target.value);
+                    if (selected) selectMovement(i, selected, actor);
+                  }}>
+                    {movementUnavailable && <option value={currentValue} disabled>{currentLabel} · tidak tersedia</option>}
+                    {movements.map((movement) => <option key={movement.value} value={movement.value}>{movement.label}</option>)}
+                  </select>
+                </label>
+              </div>
+              {movementUnavailable && <p className="vk-muted">Gerakan ini tidak lagi ada di template Galeri. Pilih gerakan lain atau hapus cue ini.</p>}
+              <Slider label="Mulai (dtk)" min={0} max={max} step={0.1} value={Math.min(cue.at, max)} onChange={(v) => setTime(i, v)} />
+              <button className="vk-btn vk-btn-ghost" onClick={() => onChange(actions.filter((_, j) => j !== i))}>Hapus gerakan</button>
+            </li>
+          );
+        })}
+      </ol>
+      <button className="vk-btn vk-btn-ghost" disabled={actions.length >= 8 || !defaultActor || !defaultMovement} onClick={() => {
+        if (defaultMovement && defaultActor) {
+          const base = { at: 0, ...(defaultActor !== speaker ? { actor: defaultActor } : {}) };
+          onChange([...actions, defaultMovement.kind === 'animation'
+            ? { ...base, animationId: defaultMovement.animationId }
+            : { ...base, action: defaultMovement.action }]);
+        }
+      }}>+ Tambah gerakan</button>
+    </section>
   );
 }

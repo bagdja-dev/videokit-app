@@ -178,7 +178,7 @@ describe('locomotion', () => {
 
   it('solver: tokoh duduk memakai kaki pose duduk & gerak root gesture dimatikan', () => {
     const loco = new Locomotion('kursi', 'duduk', [], places);
-    const actor = { character: 'x', spawn: 'kursi', pose: 'duduk' as const, gestures: [{ gesture: 'gst_kaget_mundur', start: 0.2 }], expressions: [{ at: 0, expression: 'netral' as const }], speech: [], look: [], moves: [], items: [], facings: [{ start: 0, target: 'kamera' }] };
+    const actor = { character: 'x', spawn: 'kursi', pose: 'duduk' as const, gestures: [{ gesture: 'gst_kaget_mundur', start: 0.2 }], objectActions: [], expressions: [{ at: 0, expression: 'netral' as const }], speech: [], look: [], moves: [], items: [], facings: [{ start: 0, target: 'kamera' }] };
     const m = new ActorMotion(actor, { fps: 30, durationSec: 3, look: () => [0, 0], loco });
     const f = m.evaluate(2.5);
     expect(f.joints.upperLegL[0]).toBeLessThan(-1.0);
@@ -187,8 +187,32 @@ describe('locomotion', () => {
     expect(buildTracks(actor.gestures, undefined, () => 1).root.length).toBe(2);
   });
 
+  it('solver: putar kepala mengubah yaw kepala tanpa memutar badan', () => {
+    const actor = {
+      character: 'x', spawn: 'a', pose: 'berdiri' as const, headRotate: 30,
+      gestures: [], objectActions: [], expressions: [{ at: 0, expression: 'netral' as const }],
+      speech: [], look: [], moves: [], items: [], facings: [{ start: 0, target: 'kamera' }],
+    };
+    const frame = new ActorMotion(actor, { fps: 30, durationSec: 1, raw: true, look: () => [0, 0] }).evaluate(0);
+    expect(frame.joints.head[1]).toBeCloseTo(Math.PI / 6);
+    expect(frame.joints.chest[1]).toBe(0);
+  });
+
+  it('solver: mata mengikuti kepala manual dan tidak terdorong ke sisi mata', () => {
+    const actor = {
+      character: 'x', spawn: 'a', pose: 'berdiri' as const,
+      gestures: [], objectActions: [], expressions: [{ at: 0, expression: 'netral' as const }],
+      speech: [], look: [], moves: [], items: [], facings: [{ start: 0, target: 'kamera' }],
+    };
+    const look = () => [0.55, 0] as [number, number];
+    const normal = new ActorMotion(actor, { fps: 30, durationSec: 1, look }).evaluate(0.5);
+    const turned = new ActorMotion({ ...actor, headRotate: 30 }, { fps: 30, durationSec: 1, look }).evaluate(0.5);
+    expect(normal.gaze[0]).toBeGreaterThan(0);
+    expect(turned.gaze[0]).toBe(0);
+  });
+
   it('bidik: menunjuk ke target di kiri memutar lengan kanan ke kiri', () => {
-    const actor = { character: 'x', spawn: 'a', pose: 'berdiri' as const, gestures: [{ gesture: 'gst_menunjuk', start: 0.1, target: 'y' }], expressions: [{ at: 0, expression: 'netral' as const }], speech: [], look: [], moves: [], items: [], facings: [{ start: 0, target: 'kamera' }] };
+    const actor = { character: 'x', spawn: 'a', pose: 'berdiri' as const, gestures: [{ gesture: 'gst_menunjuk', start: 0.1, target: 'y' }], objectActions: [], expressions: [{ at: 0, expression: 'netral' as const }], speech: [], look: [], moves: [], items: [], facings: [{ start: 0, target: 'kamera' }] };
     const left = new ActorMotion(actor, { fps: 30, durationSec: 2, raw: true, look: () => [0.6, 0] }).evaluate(0.8);
     const right = new ActorMotion(actor, { fps: 30, durationSec: 2, raw: true, look: () => [-0.6, 0] }).evaluate(0.8);
     expect(left.joints.upperArmR[2]).toBeGreaterThan(right.joints.upperArmR[2] + 0.3);

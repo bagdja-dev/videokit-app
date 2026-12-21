@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { LOCATIONS, spawnsOf } from '../environment/catalog';
 import { registryForPrompt } from '../registry';
+import { objectTemplateMovementOptions } from '../object-template';
 import type { Issue } from '../schema';
 import { formatIssues } from '../schema';
 import type { AnimEpisode, CharacterSpec, EnvironmentSpec, SceneSpec } from '../types';
@@ -28,7 +29,10 @@ export function scriptToText(script: AnimScript, cast: Record<string, CharacterS
 }
 
 function castBlock(cast: Record<string, CharacterSpec>): string {
-  return Object.values(cast).map((c) => `- ${c.id} — ${c.name}${c.personality ? `: ${c.personality}` : ''}`).join('\n');
+  return Object.values(cast).map((c) => `- ${c.id} — ${c.name}${c.objectTemplate
+    ? ` (hewan/objek ${c.objectTemplate.species}; gerakan Galeri: ${objectTemplateMovementOptions(c.objectTemplate)
+      .map((option) => `${option.kind === 'animation' ? option.animationId : option.action} (${option.label})`).join(', ') || 'tidak ada'})`
+    : ''}${c.personality ? `: ${c.personality}` : ''}`).join('\n');
 }
 
 function locationsBlock(extra: Record<string, EnvironmentSpec> | undefined): string {
@@ -98,6 +102,7 @@ const SCENE_FORMAT = `FORMAT SCENE (JSON):
       "line": "kalimat persis dari naskah",
       "expression"?: "...",
       "gestures"?: [ { "gesture": "id", "at": detik_sejak_awal_beat, "actor"?: "id tokoh (default pembicara)", "target"?: "id tokoh|kamera|barang" } ],
+      "objectActions"?: [ { "animationId": "id gerakan kustom dari PEMERAN", "at": detik_sejak_awal_beat, "actor"?: "id template hewan/objek" } | { "action": "preset lama dari PEMERAN", "at": detik_sejak_awal_beat, "actor"?: "id template hewan/objek" } ],
       "lookAt"?: "id tokoh"|"kamera",
       "camera"?: { ...cut kamera khusus beat ini... },
       "reactions"?: [ { "character": "id tokoh", "at": detik, "expression"?: "...", "gesture"?: "id", "target"?: "..." } ],
@@ -112,6 +117,8 @@ const SCENE_FORMAT = `FORMAT SCENE (JSON):
 ATURAN: pakai HANYA id yang ada di KIT/PEMERAN/LOKASI; jangan menulis durasi audio, "audio", "durationMs", atau "visemes" (diisi sistem).
 Field bertanda ? boleh dihilangkan: hapus key-nya, jangan diisi null/"" (kecuali "item": null untuk melepas barang).
 Beat narator: tidak ada tokoh yang bicara, jadi gestures/moves/items wajib menyebut "actor" dan tanpa lookAt.
+Untuk hewan/objek gunakan objectActions, bukan gestures manusia. Pilih animationId persis dari daftar gerakan Galeri milik aktor tersebut; hanya gunakan action preset lama jika id preset itu tercantum di daftar gerakannya.
+Jangan beri pose "duduk" pada hewan/objek; gunakan objectActions dengan action "sit".
 Variasikan kamera (wide untuk pembuka, closeup untuk reaksi & punchline) dan beri gesture yang menguatkan kalimat.`;
 
 function directorSystem(): string {

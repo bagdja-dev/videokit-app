@@ -4,7 +4,7 @@ import { bgmById, sfxById } from './audio/library';
 import { propById, resolveLocation, spawnsOf, type SpawnInfo } from './environment/catalog';
 import { estimateSpeechMs, visemesFromText } from './lipsync';
 import { gestureById } from './motion/library';
-import type { AnimEpisode, BeatSpec, CameraSpec, Expression, OverlaySpec, SceneSpec } from './types';
+import type { AnimEpisode, BeatSpec, CameraSpec, Expression, ObjectAction, OverlaySpec, SceneSpec } from './types';
 import { EXPRESSIONS, NARRATOR } from './types';
 
 export const DEFAULT_BEAT_GAP_MS = 250;
@@ -28,12 +28,16 @@ export interface CompiledBeat {
 export interface CompiledShot { startMs: number; endMs: number; camera: CameraSpec }
 
 export interface CompiledGesture { gesture: string; start: number; target?: string }
+export type CompiledObjectAction =
+  | { animationId: string; start: number }
+  | { action: ObjectAction; start: number };
 
 export interface CompiledActor {
   character: string;
   spawn: string;
   pose: 'berdiri' | 'duduk';
   facing?: string;
+  headRotate?: number;
   /** Geser halus dari titik muncul [x, z] (m). */
   offset?: [number, number];
   /**
@@ -43,6 +47,7 @@ export interface CompiledActor {
   facings: { start: number; target: string | number }[];
   /** Detik relatif awal scene. */
   gestures: CompiledGesture[];
+  objectActions: CompiledObjectAction[];
   expressions: { at: number; expression: Expression }[];
   speech: { start: number; end: number; visemes: string }[];
   look: { start: number; target: string }[];
@@ -116,11 +121,13 @@ export function checkEpisode(ep: AnimEpisode): string[] {
     const itemOk = (item: string | null | undefined, where: string) => {
       if (item && !propById.get(item)?.handheld) issues.push(`${where}: "${item}" bukan barang yang bisa dipegang`);
     };
+    const objectActor = (id: string) => !!ep.characters[id]?.objectTemplate;
     const used = new Map<string, string>();
     s.actors.forEach((a, ai) => {
       const q = `${p}.actors[${ai}]`;
       if (!chars.has(a.character)) issues.push(`${q}: tokoh "${a.character}" tidak ada`);
       if (a.expression && !expr.has(a.expression)) issues.push(`${q}: ekspresi "${a.expression}" tidak dikenal`);
+      if (objectActor(a.character) && a.pose === 'duduk') issues.push(`${q}.pose: template hewan memakai action "sit" di beat, bukan pose kursi manusia`);
       spawnOk(a.spawn, `${q}.spawn`);
       if (a.pose === 'duduk' && spawns[a.spawn] && !spawns[a.spawn]!.seat) issues.push(`${q}.pose: titik "${a.spawn}" bukan kursi — tidak bisa duduk`);
       if (used.has(a.spawn)) issues.push(`${q}.spawn: "${a.spawn}" sudah dipakai ${used.get(a.spawn)}`);
@@ -128,6 +135,7 @@ export function checkEpisode(ep: AnimEpisode): string[] {
       if (a.facing) castOk(a.facing, `${q}.facing`, true);
       itemOk(a.holding?.R, `${q}.holding.R`);
       itemOk(a.holding?.L, `${q}.holding.L`);
+      if (objectActor(a.character) && (a.holding?.R || a.holding?.L)) issues.push(`${q}.holding: template hewan belum mendukung barang di tangan`);
     });
     castOk(s.camera.target, `${p}.camera.target`);
     castOk(s.camera.from, `${p}.camera.from`);
@@ -151,12 +159,32 @@ export function checkEpisode(ep: AnimEpisode): string[] {
         if (narrator && !g.actor) issues.push(`${q}.gestures[${gi}].actor: wajib diisi pada beat narator`);
         if (!gestureById.has(g.gesture)) issues.push(`${q}.gestures[${gi}]: gesture "${g.gesture}" tidak ada`);
         castOk(g.actor, `${q}.gestures[${gi}].actor`);
+        const who = g.actor ?? b.speaker;
+        if (who !== NARRATOR && objectActor(who)) issues.push(`${q}.gestures[${gi}]: gunakan objectActions untuk template hewan/objek`);
         castOk(g.target, `${q}.gestures[${gi}].target`, true);
         if (!(g.at >= 0)) issues.push(`${q}.gestures[${gi}].at harus ≥ 0`);
+      });
+      b.objectActions?.forEach((cue, oi) => {
+        const who = cue.actor ?? (narrator ? undefined : b.speaker);
+        if (!who) {
+          issues.push(`${q}.objectActions[${oi}].actor: wajib diisi pada beat narator`);
+          return;
+        }
+        castOk(who, `${q}.objectActions[${oi}].actor`);
+        const objectTemplate = ep.characters[who]?.objectTemplate;
+        if (!objectTemplate) issues.push(`${q}.objectActions[${oi}].actor: "${who}" bukan template objek beranimasi`);
+        else if ('animationId' in cue && !objectTemplate.animations.some((animation) => animation.id === cue.animationId)) {
+          issues.push(`${q}.objectActions[${oi}].animationId: "${cue.animationId}" tidak ada di Galeri untuk "${ep.characters[who]?.name ?? who}"`);
+        } else if ('action' in cue && !objectTemplate.availableActions.includes(cue.action)) {
+          issues.push(`${q}.objectActions[${oi}].action: "${cue.action}" tidak diaktifkan di Galeri untuk "${ep.characters[who]?.name ?? who}"`);
+        }
+        if (!(cue.at >= 0)) issues.push(`${q}.objectActions[${oi}].at harus ≥ 0`);
+        if (cue.at > beatDuration(b) / 1000) issues.push(`${q}.objectActions[${oi}].at melewati durasi beat`);
       });
       b.reactions?.forEach((r, ri) => {
         castOk(r.character, `${q}.reactions[${ri}].character`);
         if (r.gesture && !gestureById.has(r.gesture)) issues.push(`${q}.reactions[${ri}]: gesture "${r.gesture}" tidak ada`);
+        if (r.gesture && objectActor(r.character)) issues.push(`${q}.reactions[${ri}]: gunakan objectActions untuk template hewan/objek`);
         if (r.expression && !expr.has(r.expression)) issues.push(`${q}.reactions[${ri}]: ekspresi "${r.expression}" tidak dikenal`);
         castOk(r.target, `${q}.reactions[${ri}].target`, true);
       });
@@ -165,7 +193,10 @@ export function checkEpisode(ep: AnimEpisode): string[] {
         castOk(m.actor, `${q}.moves[${mi}].actor`); spawnOk(m.to, `${q}.moves[${mi}].to`); });
       b.items?.forEach((it, ii) => {
         if (narrator && !it.actor) issues.push(`${q}.items[${ii}].actor: wajib diisi pada beat narator`);
-        castOk(it.actor, `${q}.items[${ii}].actor`); itemOk(it.item, `${q}.items[${ii}].item`); });
+        castOk(it.actor, `${q}.items[${ii}].actor`);
+        const who = it.actor ?? b.speaker;
+        if (who !== NARRATOR && objectActor(who)) issues.push(`${q}.items[${ii}]: template hewan belum mendukung barang di tangan`);
+        itemOk(it.item, `${q}.items[${ii}].item`); });
       b.sfx?.forEach((x, xi) => { if (!sfxById.has(x.id)) issues.push(`${q}.sfx[${xi}]: "${x.id}" tidak ada (pilihan: ${list(sfxById.keys())})`); });
       const vis = beatVisemes(b);
       const dur = typeof b.audio === 'object' ? b.audio.durationMs : b.durationMs;
@@ -203,10 +234,10 @@ export function compileEpisode(ep: AnimEpisode): CompiledEpisode {
       const firstSpeaker = s.beats.find((b) => b.speaker !== a.character && b.speaker !== NARRATOR && s.actors.some((o) => o.character === b.speaker))?.speaker;
       const initial = a.rotate ?? a.facing ?? (others.length === 1 ? others[0]!.character : firstSpeaker ?? 'kamera');
       return [a.character, {
-        character: a.character, spawn: a.spawn, pose: a.pose ?? 'berdiri', facing: a.facing,
+        character: a.character, spawn: a.spawn, pose: a.pose ?? 'berdiri', facing: a.facing, headRotate: a.headRotate,
         ...(a.offset && (a.pose ?? 'berdiri') === 'berdiri' ? { offset: a.offset } : {}),
         facings: [{ start: 0, target: initial }],
-        gestures: [], expressions: [{ at: 0, expression: a.expression ?? 'netral' }], speech: [], look: [], moves: [], items,
+        gestures: [], objectActions: [], expressions: [{ at: 0, expression: a.expression ?? 'netral' }], speech: [], look: [], moves: [], items,
       }];
     }));
     const beats: CompiledBeat[] = [];
@@ -236,6 +267,14 @@ export function compileEpisode(ep: AnimEpisode): CompiledEpisode {
       for (const g of b.gestures ?? []) {
         const who = g.actor ?? b.speaker;
         actors.get(who)!.gestures.push({ gesture: g.gesture, start: r0 + g.at, target: g.target ?? (who === b.speaker ? look : listener) });
+      }
+      for (const cue of b.objectActions ?? []) {
+        const who = cue.actor ?? b.speaker;
+        actors.get(who)!.objectActions.push(
+          'animationId' in cue
+            ? { animationId: cue.animationId, start: r0 + cue.at }
+            : { action: cue.action, start: r0 + cue.at },
+        );
       }
       for (const r of b.reactions ?? []) {
         const a = actors.get(r.character)!;
@@ -272,11 +311,15 @@ export function compileEpisode(ep: AnimEpisode): CompiledEpisode {
     shots[shots.length - 1]!.endMs = sceneEnd;
     for (const a of actors.values()) {
       a.gestures.sort((x, y) => x.start - y.start);
+      a.objectActions.sort((x, y) => x.start - y.start);
       a.expressions.sort((x, y) => x.at - y.at);
       a.moves.sort((x, y) => x.start - y.start);
       a.items.sort((x, y) => x.at - y.at);
     }
-    scenes.push({ index: si, id: s.id, environment: s.environment, startMs: sceneStart, endMs: sceneEnd, beats, shots, actors: [...actors.values()], overlay: s.overlay });
+    scenes.push({
+      index: si, id: s.id, environment: s.environment, startMs: sceneStart, endMs: sceneEnd, beats, shots,
+      actors: [...actors.values()], overlay: ep.overlay ?? s.overlay,
+    });
     cursor = sceneEnd;
   });
 

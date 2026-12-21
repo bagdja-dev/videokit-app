@@ -11,10 +11,25 @@ import type { CompiledEpisode } from '@/core/anim/timeline';
 import type { AnimEpisode } from '@/core/anim/types';
 import { pitchShift } from '@/core/audio/pitch';
 import { renderVideo, type AudioTrack, type RenderProgress, type RenderSpecV1 } from '@/core/render';
+import { OUTPUT_PRESETS } from '@/features/subtitle-video/model';
 import { loadAudio } from './voice-runner';
 
-export const PREVIEW_SIZE = { width: 540, height: 960 };
-const OUTPUT = { width: 1080, height: 1920 };
+export const ANIM_OUTPUT_FORMATS = ['9x16', '16x9', '1x1'] as const;
+export type AnimOutputPreset = typeof ANIM_OUTPUT_FORMATS[number];
+
+export const ANIM_OUTPUT_PRESETS = {
+  '9x16': OUTPUT_PRESETS['9x16'],
+  '16x9': OUTPUT_PRESETS['16x9'],
+  '1x1': OUTPUT_PRESETS['1x1'],
+} satisfies Record<AnimOutputPreset, (typeof OUTPUT_PRESETS)[keyof typeof OUTPUT_PRESETS]>;
+
+const PREVIEW_SIZES: Record<AnimOutputPreset, { width: number; height: number }> = {
+  '9x16': { width: 540, height: 960 },
+  '16x9': { width: 960, height: 540 },
+  '1x1': { width: 540, height: 540 },
+};
+
+export const PREVIEW_SIZE = PREVIEW_SIZES['9x16'];
 
 interface Clip { blob: Blob; buffer: AudioBuffer }
 type Playback = { startCtx: number; fromMs: number; sources: AudioBufferSourceNode[] } | null;
@@ -32,7 +47,9 @@ function pitchByInput(ep: AnimEpisode): Map<string, number> {
 
 export interface RenderResult { url: string; text: string }
 
-export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) => void) {
+export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) => void, outputPreset: AnimOutputPreset = '9x16') {
+  const previewSize = PREVIEW_SIZES[outputPreset];
+  const previewSizeRef = useRef(previewSize);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<AnimStage | null>(null);
@@ -60,7 +77,7 @@ export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) =
 
   useEffect(() => {
     const canvas = canvasRef.current!;
-    stageRef.current = new AnimStage(canvas, PREVIEW_SIZE);
+    stageRef.current = new AnimStage(canvas, previewSizeRef.current);
     // Browser membatasi jumlah konteks WebGL (render MP4, hot reload, tab lain): yang tertua dicabut dan
     // pratinjau jadi kosong walau render tetap jalan. Minta dipulihkan lalu bangun ulang panggungnya.
     const onLost = (e: Event) => {
@@ -69,7 +86,7 @@ export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) =
     };
     const onRestored = () => {
       stageRef.current?.dispose();
-      stageRef.current = new AnimStage(canvas, PREVIEW_SIZE);
+      stageRef.current = new AnimStage(canvas, previewSizeRef.current);
       setStageVersion((v) => v + 1);
       log.current('Konteks WebGL pulih; pratinjau dimuat ulang');
     };
@@ -94,6 +111,12 @@ export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) =
       stop(); stageRef.current?.dispose(); stageRef.current = null; void ctx.close();
     };
   }, []);
+
+  useEffect(() => {
+    previewSizeRef.current = previewSize;
+    stageRef.current?.setSize(previewSize.width, previewSize.height);
+    dirty.current = true;
+  }, [previewSize]);
 
   // Muat episode ke panggung.
   useEffect(() => {
@@ -199,7 +222,7 @@ export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) =
         if (dirty.current) {
           stage.renderAt(timeRef.current);
           const oc = overlayRef.current?.getContext('2d');
-          if (oc) { oc.clearRect(0, 0, PREVIEW_SIZE.width, PREVIEW_SIZE.height); drawOverlay(oc, compiled, timeRef.current, PREVIEW_SIZE.width, PREVIEW_SIZE.height); }
+          if (oc) { oc.clearRect(0, 0, previewSize.width, previewSize.height); drawOverlay(oc, compiled, timeRef.current, previewSize.width, previewSize.height); }
           dirty.current = false;
           const now = performance.now();
           if (now - lastUi > 80) { setTimeMs(timeRef.current); lastUi = now; }
@@ -209,9 +232,9 @@ export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) =
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [compiled]);
+  }, [compiled, previewSize]);
 
-  /** Render MP4 1080×1920; normalisasi −14 LUFS sekali di mix akhir. */
+  /** Render ke dimensi terpilih; normalisasi −14 LUFS sekali di mix akhir. */
   const render = useCallback(async (): Promise<RenderResult | null> => {
     if (!compiled || !episode) return null;
     const pitch = pitchByInput(episode);
@@ -228,9 +251,10 @@ export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) =
       })),
       ...k.tracks.filter((t) => kit.current[t.input]),
     ];
+    const output = ANIM_OUTPUT_PRESETS[outputPreset];
     const spec: RenderSpecV1 = {
       spec_version: 1,
-      output: { ...OUTPUT, fps: compiled.fps, duration_ms: duration, background_color: '#000000', loudness: { ...ANIM_LOUDNESS } },
+      output: { width: output.width, height: output.height, fps: compiled.fps, duration_ms: duration, background_color: '#000000', loudness: { ...ANIM_LOUDNESS } },
       inputs: { episode: { kind: 'anim' }, ...Object.fromEntries([...voiceTracks.map((v) => v.input), ...kitInputs].map((id) => [id, { kind: 'audio' as const }])) },
       video_track: [{ color: '#000000', start_ms: 0, end_ms: duration }],
       audio_tracks: tracks,
@@ -249,7 +273,7 @@ export function useAnimPreview(episode: AnimEpisode | null, onLog: (m: string) =
     } finally {
       setProgress(null);
     }
-  }, [compiled, episode, clipOf]);
+  }, [compiled, episode, clipOf, outputPreset]);
 
-  return { canvasRef, overlayRef, compiled, timeMs, playing, progress, start, pause, seek, render, timeRef };
+  return { canvasRef, overlayRef, size: previewSize, compiled, timeMs, playing, progress, start, pause, seek, render, timeRef };
 }

@@ -3,11 +3,12 @@ import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { cameraPose, type ActorAnchor } from '../camera';
 import { carryAudio } from '../director/run';
-import { beatCamera, bodyYawAt, setBeatCamera, setBeatFacing, setBeatGestures, setBeatRotate, setSceneActor, unlockBeat } from '../editor';
+import { beatCamera, bodyYawAt, setBeatCamera, setBeatFacing, setBeatGestures, setBeatObjectActions, setBeatRotate, setEpisodeOverlay, setSceneActor, unlockBeat } from '../editor';
+import { neutralObjectAnimationPose, OBJECT_TEMPLATE_EXAMPLES } from '../object-template';
 import { KIT_VERSION } from '../registry';
 import { F1_CHARACTERS } from '../samples/f1-satire';
 import { validateEpisode } from '../schema';
-import { compileEpisode } from '../timeline';
+import { checkEpisode, compileEpisode } from '../timeline';
 import type { AnimEpisode, CameraSpec, SceneSpec } from '../types';
 import { NARRATOR } from '../types';
 
@@ -151,6 +152,45 @@ describe('operasi editor (core/anim/editor.ts)', () => {
     expect(ep.scenes[0]!.locked).toEqual(['actors']);
   });
 
+  it('overlay global berlaku untuk semua scene dan menimpa overlay lama per-scene', () => {
+    const ep = meeting();
+    ep.scenes[0]!.overlay = { headline: 'Overlay scene lama' };
+    ep.scenes.push({ ...structuredClone(ep.scenes[0]!), id: 's2', overlay: { headline: 'Overlay scene lain' } });
+    const global = setEpisodeOverlay(ep, {
+      tag: 'KOMEDI', headline: 'Berita hari ini', subtext: 'Masalah kecil jadi besar',
+      fontSize: { tag: 42, headline: 76, subtext: 32 }, position: { horizontal: 'right', vertical: 'bottom' },
+    });
+    expect(compileEpisode(global).scenes.map((s) => s.overlay)).toEqual([
+      {
+        tag: 'KOMEDI', headline: 'Berita hari ini', subtext: 'Masalah kecil jadi besar',
+        fontSize: { tag: 42, headline: 76, subtext: 32 }, position: { horizontal: 'right', vertical: 'bottom' },
+      },
+      {
+        tag: 'KOMEDI', headline: 'Berita hari ini', subtext: 'Masalah kecil jadi besar',
+        fontSize: { tag: 42, headline: 76, subtext: 32 }, position: { horizontal: 'right', vertical: 'bottom' },
+      },
+    ]);
+    expect(validateEpisode(global).ok).toBe(true);
+    const invalid = structuredClone(global);
+    invalid.overlay!.fontSize!.headline = 121;
+    expect(validateEpisode(invalid).ok).toBe(false);
+    const cleared = setEpisodeOverlay(global, {});
+    expect(compileEpisode(cleared).scenes.map((s) => s.overlay)).toEqual([{}, {}]);
+  });
+
+  it('putar kepala tersimpan terpisah dari badan dan sudut netral dibersihkan', () => {
+    let ep = setSceneActor(meeting(), 0, C, { headRotate: 23.6 });
+    expect(ep.scenes[0]!.actors.find((a) => a.character === C)!.headRotate).toBe(24);
+    expect(compileEpisode(ep).scenes[0]!.actors.find((a) => a.character === C)!.headRotate).toBe(24);
+    expect(ep.scenes[0]!.actors.find((a) => a.character === C)!.rotate).toBeUndefined();
+    expect(validateEpisode(ep).ok).toBe(true);
+    ep = setSceneActor(ep, 0, C, { headRotate: 0 });
+    expect(ep.scenes[0]!.actors.find((a) => a.character === C)!.headRotate).toBeUndefined();
+    const invalid = meeting();
+    invalid.scenes[0]!.actors[0]!.headRotate = 46;
+    expect(validateEpisode(invalid).ok).toBe(false);
+  });
+
   it('facing & gesture per beat + lepas kunci', () => {
     let ep = setBeatFacing(meeting(), 0, 0, C, 'kamera');
     expect(facingAt(ep, C, 0)).toBe('kamera');
@@ -162,6 +202,70 @@ describe('operasi editor (core/anim/editor.ts)', () => {
     ep = unlockBeat(ep, 0, 0, 'facing');
     expect(ep.scenes[0]!.beats[0]!.locked).toEqual(['gestures']);
     expect(validateEpisode(ep).ok).toBe(true);
+  });
+
+  it('menyimpan action objek per beat, mengurutkan waktunya, dan mengompilasinya untuk rig hewan', () => {
+    const ep = meeting();
+    ep.characters = structuredClone(ep.characters);
+    ep.characters[C] = { ...ep.characters[C]!, objectTemplate: structuredClone(OBJECT_TEMPLATE_EXAMPLES.kucing) };
+    ep.scenes[0]!.beats[0]!.durationMs = 3000;
+    const edited = setBeatObjectActions(ep, 0, 0, [
+      { action: 'tail_wag', at: 1.24, actor: C },
+      { action: 'walk', at: 0.3, actor: C },
+    ]);
+    expect(edited.scenes[0]!.beats[0]!.locked).toContain('objectActions');
+    expect(edited.scenes[0]!.beats[0]!.objectActions?.map((cue) => 'action' in cue ? cue.action : cue.animationId))
+      .toEqual(['walk', 'tail_wag']);
+    expect(validateEpisode(edited).ok).toBe(true);
+    expect(compileEpisode(edited).scenes[0]!.actors.find((actor) => actor.character === C)?.objectActions).toEqual([
+      { action: 'walk', start: 0.3 },
+      { action: 'tail_wag', start: 1.24 },
+    ]);
+  });
+
+  it('menolak object action yang diarahkan ke karakter manusia', () => {
+    const ep = meeting();
+    ep.scenes[0]!.beats[0]!.objectActions = [{ action: 'walk', at: 0, actor: C }];
+    expect(checkEpisode(ep)).toEqual(expect.arrayContaining([expect.stringContaining('bukan template objek beranimasi')]));
+    expect(validateEpisode(ep).issues.map((issue) => issue.message)).toEqual(
+      expect.arrayContaining([expect.stringContaining('bukan template objek beranimasi')]),
+    );
+  });
+
+  it('menolak action yang tidak diaktifkan untuk template di Galeri', () => {
+    const ep = meeting();
+    ep.characters = structuredClone(ep.characters);
+    ep.characters[C] = {
+      ...ep.characters[C]!,
+      objectTemplate: { ...structuredClone(OBJECT_TEMPLATE_EXAMPLES.kucing), availableActions: ['walk'] },
+    };
+    ep.scenes[0]!.beats[0]!.objectActions = [{ action: 'tail_wag', at: 0, actor: C }];
+    expect(checkEpisode(ep)).toEqual(expect.arrayContaining([expect.stringContaining('tidak diaktifkan di Galeri')]));
+  });
+
+  it('menyimpan pilihan clip Galeri di cue beat dan mengompilasinya untuk render', () => {
+    const ep = meeting();
+    ep.characters = structuredClone(ep.characters);
+    const pose = neutralObjectAnimationPose();
+    ep.characters[C] = {
+      ...ep.characters[C]!,
+      objectTemplate: {
+        ...structuredClone(OBJECT_TEMPLATE_EXAMPLES.kucing),
+        availableActions: [],
+        animations: [{
+          id: 'jalan_santai',
+          name: 'Jalan santai',
+          durationSec: 1,
+          loop: true,
+          keyframes: [{ at: 0, pose }, { at: 1, pose: neutralObjectAnimationPose() }],
+        }],
+      },
+    };
+    ep.scenes[0]!.beats[0]!.objectActions = [{ animationId: 'jalan_santai', at: 0.4, actor: C }];
+    expect(validateEpisode(ep).ok).toBe(true);
+    expect(compileEpisode(ep).scenes[0]!.actors.find((actor) => actor.character === C)?.objectActions).toEqual([
+      { animationId: 'jalan_santai', start: 0.4 },
+    ]);
   });
 });
 
