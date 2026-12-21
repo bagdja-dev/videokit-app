@@ -2,7 +2,7 @@
 // menandai bagian itu `locked` supaya revisi sutradara tidak menimpanya (AS-D18). Dipakai lab & editor F3.
 import { resolveLocation, spawnsOf } from './environment/catalog';
 import { compileEpisode } from './timeline';
-import type { AnimEpisode, ActorPlacement, BeatGesture, BeatLock, BeatSpec, CameraSpec, SceneLock, SceneSpec } from './types';
+import type { AnimEpisode, ActorPlacement, BeatGesture, BeatLock, BeatSpec, CameraSpec, ObjectActionCue, OverlaySpec, SceneLock, SceneSpec } from './types';
 
 function withScene(ep: AnimEpisode, si: number, fn: (s: SceneSpec) => void): AnimEpisode {
   const next = structuredClone(ep);
@@ -45,6 +45,13 @@ export function setSceneCamera(ep: AnimEpisode, si: number, camera: CameraSpec):
   });
 }
 
+/** Setel teks overlay episode (semua scene). Objek kosong menghapus overlay global. */
+export function setEpisodeOverlay(ep: AnimEpisode, overlay: OverlaySpec): AnimEpisode {
+  const next = structuredClone(ep);
+  next.overlay = structuredClone(overlay);
+  return next;
+}
+
 /** Buang penyetelan bernilai netral & field yang tidak berlaku untuk preset. */
 function cleanCamera(c: CameraSpec): CameraSpec {
   const out: CameraSpec = { preset: c.preset };
@@ -67,8 +74,12 @@ export function setSceneActor(ep: AnimEpisode, si: number, character: string, pa
     const a = s.actors.find((x) => x.character === character);
     if (!a) return;
     Object.assign(a, patch);
-    for (const k of ['facing', 'offset', 'pose', 'rotate'] as const) if (a[k] === undefined) delete a[k];
+    for (const k of ['facing', 'offset', 'pose', 'rotate', 'headRotate'] as const) if (a[k] === undefined) delete a[k];
     if (a.rotate !== undefined) a.rotate = Math.round(a.rotate);
+    if (a.headRotate !== undefined) {
+      a.headRotate = Math.round(a.headRotate);
+      if (a.headRotate === 0) delete a.headRotate;
+    }
     if (a.pose === 'duduk' || (a.offset && !a.offset[0] && !a.offset[1])) delete a.offset;
     // Titik yang sudah dipakai tokoh lain: tukar tempat.
     if (patch.spawn) {
@@ -147,6 +158,16 @@ export function setBeatGestures(ep: AnimEpisode, si: number, bi: number, gesture
     if (list.length) b.gestures = list;
     else delete b.gestures;
     lockBeat(b, 'gestures');
+  });
+}
+
+export function setBeatObjectActions(ep: AnimEpisode, si: number, bi: number, actions: ObjectActionCue[]): AnimEpisode {
+  return withBeat(ep, si, bi, (b) => {
+    const list = actions.map((action) => ({ ...action, at: round2(Math.max(0, action.at)) }))
+      .sort((a, c) => a.at - c.at);
+    if (list.length) b.objectActions = list;
+    else delete b.objectActions;
+    lockBeat(b, 'objectActions');
   });
 }
 

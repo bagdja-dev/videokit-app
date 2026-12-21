@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { chatPrompt } from '../director/chat-prompt';
 import { extractJson } from '../director/json';
-import { scriptToText, validateScript, type AnimScript } from '../director/prompt';
+import { scriptToText, storyboardMessages, validateScript, type AnimScript } from '../director/prompt';
 import { carryAudio, makeStoryboard, MAX_REPAIRS, reviseScene, scriptMismatches, type LlmCall, type LlmRequest } from '../director/run';
 import { normalizeLlmScene } from '../director/normalize';
 import { nearest, substituteMissing } from '../director/substitute';
@@ -9,6 +9,7 @@ import { visemesFromWords } from '../lipsync';
 import { F1_CHARACTERS, F1_LINES, f1Episode } from '../samples/f1-satire';
 import { validateCharacter, validateEpisode } from '../schema';
 import { compileEpisode } from '../timeline';
+import { neutralObjectAnimationPose, OBJECT_TEMPLATE_EXAMPLES } from '../object-template';
 import type { AnimEpisode, BeatAudio, SceneSpec } from '../types';
 import { NARRATOR } from '../types';
 import { autoVoiceJobs, beatVoiceLabel, beatVoiceStatus, scriptDistance, voiceJob, voiceKey, voiceSummary, type VoiceDefaults } from '../voice';
@@ -192,6 +193,28 @@ describe('putaran sutradara', () => {
     expect(validateScript(script, F1_CHARACTERS).ok).toBe(true);
     expect(validateScript({ ...script, lines: [...script.lines, { speaker: 'char_hantu', line: 'Boo' }] }, F1_CHARACTERS).ok).toBe(false);
     expect(scriptToText(script, F1_CHARACTERS).split('\n')[0]).toBe('Dimas : Permisi, Mbak. Mau legalisir ijazah.');
+  });
+
+  it('prompt storyboard menyertakan daftar action Galeri per pemeran objek', () => {
+    const pose = neutralObjectAnimationPose();
+    const cat = {
+      ...F1_CHARACTERS.char_dimas!,
+      id: 'object_cat',
+      name: 'Mimi',
+      objectTemplate: {
+        ...structuredClone(OBJECT_TEMPLATE_EXAMPLES.kucing),
+        availableActions: [],
+        animations: [{
+          id: 'jalan_santai',
+          name: 'Jalan santai',
+          durationSec: 1,
+          loop: true,
+          keyframes: [{ at: 0, pose }, { at: 1, pose: neutralObjectAnimationPose() }],
+        }],
+      },
+    };
+    const messages = storyboardMessages({ script, cast: { object_cat: cat } });
+    expect(messages.map((message) => message.content).join('\n')).toContain('gerakan Galeri: jalan_santai (Jalan santai)');
   });
 
   it('storyboard valid langsung → tanpa perbaikan', async () => {

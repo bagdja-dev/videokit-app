@@ -7,8 +7,9 @@ import { createEnvironment, resolveLocation, type Environment } from './environm
 import { buildProp } from './environment/props';
 import { Locomotion, type Place } from './motion/locomotion';
 import { ActorMotion, LOOK_BODY, LOOK_MAX_YAW } from './motion/solver';
+import { ObjectTemplateRig } from './object-template-rig';
 import { createStyle, type StyleKit } from './style';
-import { compileEpisode, itemAt, sceneAt, shotAt, type CompiledActor, type CompiledEpisode, type CompiledScene } from './timeline';
+import { compileEpisode, itemAt, sceneAt, shotAt, type CompiledActor, type CompiledEpisode, type CompiledObjectAction, type CompiledScene } from './timeline';
 import type { AnimEpisode } from './types';
 
 export interface StageOptions {
@@ -17,7 +18,8 @@ export interface StageOptions {
   shadows?: boolean;
 }
 
-interface SceneActor { rig: CharacterRig; motion: ActorMotion; loco: Locomotion; compiled: CompiledActor }
+type ActorRig = CharacterRig | ObjectTemplateRig;
+interface SceneActor { rig: ActorRig; motion?: ActorMotion; loco: Locomotion; compiled: CompiledActor }
 interface StageScene { compiled: CompiledScene; env: Environment; actors: SceneActor[] }
 
 /** Arah hadap: ke lawan bicara tetapi "dicurangi" setengah ke arah kamera agar wajah tetap terlihat. */
@@ -35,13 +37,24 @@ const smoothstep = (u: number) => u * u * (3 - 2 * u);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const lerpAngle = (a: number, b: number, u: number) => a + wrap(b - a) * u;
 
+function objectActionAt(actions: CompiledObjectAction[], tSec: number): CompiledObjectAction {
+  let active: CompiledObjectAction = { action: 'idle', start: 0 };
+  for (const action of actions) {
+    if (action.start > tSec) break;
+    active = action;
+  }
+  return 'action' in active && active.action === 'jump' && tSec - active.start >= 0.9
+    ? { action: 'idle', start: active.start + 0.9 }
+    : active;
+}
+
 export class AnimStage {
   readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
   private readonly camera: PerspectiveCamera;
   private style: StyleKit | null = null;
   private envs = new Map<string, Environment>();
-  private rigs = new Map<string, CharacterRig>();
+  private rigs = new Map<string, ActorRig>();
   /** Barang per tokoh: kunci `${tangan}:${barang}`. */
   private items = new Map<string, Map<string, Object3D>>();
   private scenes: StageScene[] = [];
@@ -94,14 +107,16 @@ export class AnimStage {
       const durationSec = (sc.endMs - sc.startMs) / 1000;
       for (const a of sc.actors) {
         const rig = this.rigFor(a.character, ep, style);
-        this.prepareItems(a, rig, style);
+        if (!(rig instanceof ObjectTemplateRig)) this.prepareItems(a, rig, style);
         const own = a.offset && places[a.spawn]
           ? { ...places, [a.spawn]: { ...places[a.spawn]!, x: places[a.spawn]!.x + a.offset[0], z: places[a.spawn]!.z + a.offset[1] } }
           : places;
         const loco = new Locomotion(a.spawn, a.pose, a.moves, own);
         const look = (target: string, tSec: number): [number, number] => this.lookFrom(st, a.character, target, tSec);
-        const motion = new ActorMotion(a, { fps: compiled.fps, durationSec, raw: ep.debug?.rawMotion, look, loco });
-        st.actors.push({ rig, motion, loco, compiled: a });
+        const motion = rig instanceof ObjectTemplateRig
+          ? undefined
+          : new ActorMotion(a, { fps: compiled.fps, durationSec, raw: ep.debug?.rawMotion, look, loco });
+        st.actors.push({ rig, ...(motion ? { motion } : {}), loco, compiled: a });
       }
       this.scenes.push(st);
     }
@@ -109,10 +124,13 @@ export class AnimStage {
     return compiled;
   }
 
-  private rigFor(id: string, ep: AnimEpisode, style: StyleKit): CharacterRig {
+  private rigFor(id: string, ep: AnimEpisode, style: StyleKit): ActorRig {
     let rig = this.rigs.get(id);
     if (!rig) {
-      rig = createCharacter(ep.characters[id]!, style);
+      const character = ep.characters[id]!;
+      rig = character.objectTemplate
+        ? new ObjectTemplateRig(character.objectTemplate, style)
+        : createCharacter(character, style);
       rig.root.visible = false;
       this.rigs.set(id, rig);
       this.scene.add(rig.root);
@@ -162,11 +180,12 @@ export class AnimStage {
       if (me.seat && me.sit > 0 && me.sit < 1) yaw = lerpAngle(me.seat.yaw, yaw, me.sit);
       const h = a.loco.heading(tSec);
       if (h > 0) yaw = lerpAngle(yaw, a.loco.travelYawAt(tSec), h);
-      const drop = me.seat ? (HIP_PIVOT_Y * a.rig.scale - (me.seat.height + SEAT_CLEARANCE)) * me.sit : 0;
+      const scale = a.rig instanceof ObjectTemplateRig ? 1 : a.rig.scale;
+      const drop = me.seat ? (HIP_PIVOT_Y * scale - (me.seat.height + SEAT_CLEARANCE)) * me.sit : 0;
       map.set(a.compiled.character, {
         base: new Vector3(me.x, -drop, me.z),
         height: a.rig.height,
-        headY: a.rig.height * HEAD_CENTER_Y - drop,
+        headY: (a.rig instanceof ObjectTemplateRig ? a.rig.headY : a.rig.height * HEAD_CENTER_Y) - drop,
         yaw,
       });
     }
@@ -214,9 +233,24 @@ export class AnimStage {
     const tSec = (tMs - sc.startMs) / 1000;
     const rot = new Matrix4();
     for (const a of st.actors) {
-      const f = a.motion.evaluate(tSec);
       // Solver membulatkan ke grid 1/240 dtk; posisi & kamera memakai waktu yang sama.
       const anchor = this.anchorsAt(st, Math.max(0, Math.round(tSec * 240)) / 240).get(a.compiled.character)!;
+      if (a.rig instanceof ObjectTemplateRig) {
+        const cue = objectActionAt(a.compiled.objectActions, tSec);
+        a.rig.root.visible = true;
+        if ('animationId' in cue) {
+          a.rig.applyAnimation(cue.animationId, tSec, cue.start);
+          a.rig.root.position.set(anchor.base.x, anchor.base.y + a.rig.floorOffset, anchor.base.z);
+        } else {
+          const movement = a.loco.at(tSec);
+          const action = cue.action === 'idle' && movement.walk > 0 ? 'walk' : cue.action;
+          const jump = a.rig.applyAction(action, tSec, cue.start);
+          a.rig.root.position.set(anchor.base.x, anchor.base.y + a.rig.floorOffset + jump, anchor.base.z);
+        }
+        a.rig.root.rotation.y = anchor.yaw + this.turntable;
+        continue;
+      }
+      const f = a.motion!.evaluate(tSec);
       a.rig.apply(f);
       a.rig.root.visible = true;
       rot.makeRotationY(anchor.yaw);

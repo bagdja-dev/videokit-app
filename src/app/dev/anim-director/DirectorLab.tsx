@@ -12,22 +12,28 @@ import type { MissingAsset } from '@/core/anim/director/substitute';
 import { estimateSpeechMs } from '@/core/anim/lipsync';
 import { KIT_VERSION } from '@/core/anim/registry';
 import { F1_CHARACTERS } from '@/core/anim/samples/f1-satire';
-import { formatIssues, type Issue, validateEpisode } from '@/core/anim/schema';
-import type { AnimEpisode, BeatAudio, BeatSpec, CharacterSpec, StyleId, TtsVoiceSpec, VoiceSpec } from '@/core/anim/types';
+import { formatIssues, type Issue, validateCharacter, validateEpisode } from '@/core/anim/schema';
+import {
+  OVERLAY_ALIGNMENTS, OVERLAY_FONT_SIZE_DEFAULTS, OVERLAY_POSITION_DEFAULTS, OVERLAY_VERTICAL_POSITIONS,
+  type AnimEpisode, type BeatAudio, type BeatSpec, type CharacterSpec, type OverlayAlignment,
+  type OverlayVerticalPosition, type StyleId, type TtsVoiceSpec,
+} from '@/core/anim/types';
 import { NARRATOR } from '@/core/anim/types';
 import {
   autoVoiceJobs, beatVoiceLabel, beatVoiceStatus, speakerVoice, VOICE_STATUS_LABEL, voiceJob, voiceSummary, type BeatVoiceStatus, type VoiceDefaults,
 } from '@/core/anim/voice';
+import { isObjectTemplate, validateObjectTemplate, type ObjectTemplate } from '@/core/anim/object-template';
 import {
-  animLlm, animLlmModels, animUsage, createAnimDocument, deleteAnimDocument, listAnimDocuments, getAnimDocument, listVoices, updateAnimDocument,
-  type AnimLlmModelsResponseDto, type AnimUsageResponseDto, type VoiceListResponseDto,
+  animLlm, animLlmModels, animUsage, createAnimDocument, deleteAnimDocument, listAnimDocuments, getAnimDocument, updateAnimDocument,
+  type AnimLlmModelsResponseDto, type AnimUsageResponseDto,
 } from '@/features/anim-studio/api';
-import { useAnimPreview, PREVIEW_SIZE, type RenderResult } from '@/features/anim-studio/preview';
+import {
+  ANIM_OUTPUT_FORMATS, ANIM_OUTPUT_PRESETS, useAnimPreview, type AnimOutputPreset, type RenderResult,
+} from '@/features/anim-studio/preview';
 import { acceptSpoken, recordBeat, runVoiceJob, type ScriptCheck } from '@/features/anim-studio/voice-runner';
-import { beatCamera, setBeatCamera } from '@/core/anim/editor';
-import { castUsage, dropCharacter, MAX_CAST, putCharacter, removeBlocker } from '@/core/anim/cast';
+import { beatCamera, setBeatCamera, setEpisodeOverlay } from '@/core/anim/editor';
+import { castUsage, dropCharacter, MAX_CAST, objectCastId, objectCharacterFromTemplate, putCharacter, removeBlocker } from '@/core/anim/cast';
 import BeatAudioButton from '@/features/anim-studio/BeatAudioButton';
-import CharacterForm from '@/features/anim-studio/CharacterForm';
 import BeatInspector, { type InspectorTab } from '@/features/anim-studio/BeatInspector';
 import BeatRecorder from './BeatRecorder';
 import styles from './anim-director.module.css';
@@ -46,10 +52,13 @@ interface LabDraft {
 }
 
 interface SavedEpisode { id: string; name: string; updatedAt: string }
+interface SavedCharacter { documentId: string; character: CharacterSpec }
+interface SavedObjectTemplate { documentId: string; name: string; template: ObjectTemplate }
 const SCHEMA_VERSION = 1;
 
 interface LabSettings {
   style: StyleId;
+  outputPreset: AnimOutputPreset;
   language: string;
   defaults: VoiceDefaults;
   /** Paksa model LLM (uji AS-D7); kosong = model per peran di videokit-api. */
@@ -60,6 +69,7 @@ interface LabSettings {
 
 const DEFAULT_SETTINGS: LabSettings = {
   style: 'toy',
+  outputPreset: '9x16',
   language: 'id',
   defaults: {
     narrator: { mode: 'tts', model: 'onnx/supertonic-3-id', voice: 'M2', speed: 1 },
@@ -73,7 +83,12 @@ const DEFAULT_SETTINGS: LabSettings = {
 function loadSettings(): LabSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<LabSettings>) } : DEFAULT_SETTINGS;
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<LabSettings>;
+    const outputPreset = ANIM_OUTPUT_FORMATS.includes(parsed.outputPreset as AnimOutputPreset)
+      ? parsed.outputPreset as AnimOutputPreset
+      : DEFAULT_SETTINGS.outputPreset;
+    return { ...DEFAULT_SETTINGS, ...parsed, outputPreset };
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -115,9 +130,13 @@ export default function DirectorLab() {
   const [cast, setCast] = useState<Record<string, CharacterSpec>>(() => structuredClone(F1_CHARACTERS));
   const [idea, setIdea] = useState('Dimas mau mengurus surat pindah di kelurahan, tapi setiap petugas menyuruhnya ke meja lain.');
   const [targetSeconds, setTargetSeconds] = useState(40);
-  /** Form pemeran: 'baru' = tambah, id = ubah tokoh itu. */
-  const [castForm, setCastForm] = useState<string | null>(null);
   const [castNote, setCastNote] = useState<{ id: string; text: string } | null>(null);
+  const [characterCatalog, setCharacterCatalog] = useState<SavedCharacter[]>([]);
+  const [objectCatalog, setObjectCatalog] = useState<SavedObjectTemplate[]>([]);
+  const [characterCatalogLoading, setCharacterCatalogLoading] = useState(true);
+  const [selectedCharacterDocument, setSelectedCharacterDocument] = useState('');
+  const [selectedObjectDocument, setSelectedObjectDocument] = useState('');
+  const [characterCatalogError, setCharacterCatalogError] = useState<string | null>(null);
   const [script, setScript] = useState<AnimScript | null>(null);
   const [episode, setEpisode] = useState<AnimEpisode | null>(null);
   const [episodeId, setEpisodeId] = useState<string | null>(null);
@@ -128,7 +147,6 @@ export default function DirectorLab() {
   const draftReady = useRef(false);
   const [lastRun, setLastRun] = useState<RunInfo | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [voices, setVoices] = useState<VoiceListResponseDto | null>(null);
   const [models, setModels] = useState<AnimLlmModelsResponseDto | null>(null);
   const [usage, setUsage] = useState<AnimUsageResponseDto | null>(null);
   const [checks, setChecks] = useState<Record<string, ScriptCheck>>({});
@@ -149,7 +167,7 @@ export default function DirectorLab() {
   const manualWait = useRef<{ resolve: (r: LlmReply) => void; reject: (e: Error) => void } | null>(null);
   const say = useCallback((m: string) => setLog((l) => [...l.slice(-40), `${new Date().toLocaleTimeString()} ${m}`]), []);
 
-  const preview = useAnimPreview(episode, say);
+  const preview = useAnimPreview(episode, say, settings.outputPreset);
   const d = settings.defaults;
 
   // Pengaturan disimpan per perangkat (model & suara bawaan dipilih dari App, bukan ditanam di kode).
@@ -185,13 +203,40 @@ export default function DirectorLab() {
       .catch((e: unknown) => setSavedError(errText(e)));
   }, []);
 
+  const refreshCharacterCatalog = useCallback(() => {
+    setCharacterCatalogLoading(true);
+    setCharacterCatalogError(null);
+    listAnimDocuments<unknown>('characters', true)
+      .then(({ items }) => {
+        const valid: SavedCharacter[] = [];
+        const objects: SavedObjectTemplate[] = [];
+        const invalid: string[] = [];
+        for (const item of items) {
+          if (isObjectTemplate(item.doc)) {
+            const parsedObject = validateObjectTemplate(item.doc);
+            if (parsedObject.ok) objects.push({ documentId: item.id, name: item.name, template: parsedObject.value });
+            else invalid.push(item.name);
+            continue;
+          }
+          const parsed = validateCharacter(item.doc);
+          if (!parsed.ok) { invalid.push(item.name); continue; }
+          valid.push({ documentId: item.id, character: parsed.value });
+        }
+        setCharacterCatalog(valid);
+        setObjectCatalog(objects);
+        setCharacterCatalogError(invalid.length ? `Data Galeri tidak valid: ${invalid.join(', ')}` : null);
+      })
+      .catch((e: unknown) => setCharacterCatalogError(`Koleksi karakter gagal dimuat: ${errText(e)}`))
+      .finally(() => setCharacterCatalogLoading(false));
+  }, []);
+
   const refreshUsage = useCallback(() => { animUsage().then(setUsage).catch(() => undefined); }, []);
   useEffect(() => {
-    listVoices().then(setVoices).catch((e: unknown) => say(`Daftar suara: ${errText(e)}`));
     animLlmModels().then(setModels).catch((e: unknown) => say(`Daftar model LLM: ${errText(e)}`));
     refreshSaved();
+    refreshCharacterCatalog();
     refreshUsage();
-  }, [say, refreshUsage, refreshSaved]);
+  }, [say, refreshUsage, refreshSaved, refreshCharacterCatalog]);
 
   const task = useCallback(async <T,>(label: string, fn: () => Promise<T>): Promise<T | undefined> => {
     setBusy(label);
@@ -458,31 +503,78 @@ export default function DirectorLab() {
   // ── Tampilan ─────────────────────────────────────────────────────────────────────────────────────────────
 
   const summary = useMemo(() => (episode ? voiceSummary(episode, d) : null), [episode, d]);
-  const setCharVoice = (id: string, voice: VoiceSpec | undefined) => {
-    setCast((c) => ({ ...c, [id]: { ...c[id]!, voice } }));
-    setEpisode((ep) => (ep?.characters[id] ? { ...ep, characters: { ...ep.characters, [id]: { ...ep.characters[id]!, voice } } } : ep));
+  const overlaySettings = episode?.overlay ?? episode?.scenes[0]?.overlay ?? {};
+  const overlayFontSize = { ...OVERLAY_FONT_SIZE_DEFAULTS, ...overlaySettings.fontSize };
+  const overlayPosition = { ...OVERLAY_POSITION_DEFAULTS, ...overlaySettings.position };
+  const updateEpisodeOverlayText = (key: 'tag' | 'headline' | 'subtext', value: string) => {
+    if (!episode) return;
+    const current = episode.overlay ?? episode.scenes[0]?.overlay ?? {};
+    setEpisode(setEpisodeOverlay(episode, { ...current, [key]: value || undefined }));
+    setResult(null);
   };
-  const castTemplates = useMemo(() => {
-    const all = [...Object.values(cast), ...Object.values(F1_CHARACTERS)];
-    return all.filter((c, i) => all.findIndex((x) => x.id === c.id) === i);
-  }, [cast]);
-  const saveCharacter = (ch: CharacterSpec) => {
-    const next = putCharacter(cast, episode, ch);
+  const updateEpisodeOverlayFontSize = (key: 'tag' | 'headline' | 'subtext', value: number) => {
+    if (!episode) return;
+    const current = episode.overlay ?? episode.scenes[0]?.overlay ?? {};
+    setEpisode(setEpisodeOverlay(episode, { ...current, fontSize: { ...current.fontSize, [key]: value } }));
+    setResult(null);
+  };
+  const updateEpisodeOverlayPosition = (key: 'horizontal', value: OverlayAlignment) => {
+    if (!episode) return;
+    const current = episode.overlay ?? episode.scenes[0]?.overlay ?? {};
+    setEpisode(setEpisodeOverlay(episode, { ...current, position: { ...current.position, [key]: value } }));
+    setResult(null);
+  };
+  const updateEpisodeOverlayVerticalPosition = (value: OverlayVerticalPosition) => {
+    if (!episode) return;
+    const current = episode.overlay ?? episode.scenes[0]?.overlay ?? {};
+    setEpisode(setEpisodeOverlay(episode, { ...current, position: { ...current.position, vertical: value } }));
+    setResult(null);
+  };
+  const clearEpisodeOverlay = () => {
+    if (!episode) return;
+    setEpisode(setEpisodeOverlay(episode, {}));
+    setResult(null);
+  };
+  const addSavedCharacter = () => {
+    const saved = characterCatalog.find((x) => x.documentId === selectedCharacterDocument);
+    if (!saved) return;
+    if (!cast[saved.character.id] && Object.keys(cast).length >= MAX_CAST) {
+      setCharacterCatalogError(`Pemeran episode maksimal ${MAX_CAST} karakter.`);
+      return;
+    }
+    const next = putCharacter(cast, episode, saved.character);
     setCast(next.cast);
     if (next.episode) setEpisode(next.episode);
-    say(`${castForm === 'baru' ? 'Pemeran ditambah' : 'Pemeran diubah'}: ${ch.name}`);
-    setCastForm(null);
+    setCharacterCatalogError(null);
+    setCastNote(null);
+    say(`${cast[saved.character.id] ? 'Karakter diperbarui dari koleksi' : 'Karakter ditambahkan ke pemeran'}: ${saved.character.name}`);
+  };
+  const addSavedObject = () => {
+    const savedObject = objectCatalog.find((item) => item.documentId === selectedObjectDocument);
+    if (!savedObject) return;
+    const id = objectCastId(savedObject.documentId);
+    if (!cast[id] && Object.keys(cast).length >= MAX_CAST) {
+      setCharacterCatalogError(`Pemeran episode maksimal ${MAX_CAST} karakter.`);
+      return;
+    }
+    const animal = objectCharacterFromTemplate(F1_CHARACTERS.char_dimas!, savedObject.documentId, savedObject.name, savedObject.template);
+    const next = putCharacter(cast, episode, animal);
+    setCast(next.cast);
+    if (next.episode) setEpisode(next.episode);
+    setCharacterCatalogError(null);
+    setCastNote(null);
+    say(`${cast[id] ? 'Template hewan diperbarui' : 'Template hewan ditambahkan'} ke pemeran: ${animal.name}`);
   };
   const removeCharacter = (ch: CharacterSpec) => {
     const blocker = removeBlocker(ch.id, cast, castUsage(ch.id, script, episode));
     if (blocker) { setCastNote({ id: ch.id, text: blocker }); return; }
-    if (!window.confirm(`Hapus ${ch.name} dari pemeran?`)) return;
+    if (!window.confirm(`Keluarkan ${ch.name} dari pemeran episode ini? Karakter di koleksi Galeri tidak akan dihapus.`)) return;
     const next = dropCharacter(cast, episode, ch.id);
     setCast(next.cast);
     if (next.episode) setEpisode(next.episode);
+    setSelectedCharacterDocument('');
     setCastNote(null);
-    if (castForm === ch.id) setCastForm(null);
-    say(`Pemeran dihapus: ${ch.name}`);
+    say(`${ch.name} dikeluarkan dari pemeran episode; karakter di koleksi tetap tersimpan`);
   };
   const setDefaults = (patch: Partial<VoiceDefaults>) => setSettings((s) => ({ ...s, defaults: { ...s.defaults, ...patch } }));
   const setNarrator = (patch: Partial<TtsVoiceSpec>) => {
@@ -491,6 +583,8 @@ export default function DirectorLab() {
     setEpisode((ep) => (ep ? { ...ep, narrator: { voice: narrator } } : ep));
   };
   const pct = preview.progress ? Math.round(preview.progress.progress * 100) : 0;
+  const selectedObject = objectCatalog.find((item) => item.documentId === selectedObjectDocument);
+  const selectedObjectId = selectedObject ? objectCastId(selectedObject.documentId) : '';
 
   // Seret di pratinjau saat tab Kamera terbuka: kiri-kanan = putar, atas-bawah = naik/turun, scroll = zoom.
   // Digabung per frame (episode dimuat ulang ke panggung tiap perubahan).
@@ -584,8 +678,8 @@ export default function DirectorLab() {
         <section className={`vk-card ${styles.stage}`}>
           <div className={`${styles.canvasWrap} ${camEditing ? styles.camEdit : ''}`} {...camHandlers}
             title={camEditing ? 'Seret untuk memutar/menaikkan kamera, scroll untuk zoom' : undefined}>
-            <canvas ref={preview.canvasRef} width={PREVIEW_SIZE.width} height={PREVIEW_SIZE.height} className={styles.preview} aria-label="Pratinjau episode" />
-            <canvas ref={preview.overlayRef} width={PREVIEW_SIZE.width} height={PREVIEW_SIZE.height} className={styles.overlay} aria-hidden="true" />
+            <canvas ref={preview.canvasRef} width={preview.size.width} height={preview.size.height} className={styles.preview} aria-label="Pratinjau episode" />
+            <canvas ref={preview.overlayRef} width={preview.size.width} height={preview.size.height} className={styles.overlay} aria-hidden="true" />
             {!episode && <p className={styles.empty}>Pratinjau muncul setelah storyboard dibuat.</p>}
           </div>
           <div className={styles.transport}>
@@ -644,6 +738,14 @@ export default function DirectorLab() {
                   <option value="toy">Mainan halus</option><option value="flat">Low-poly flat</option>
                 </select>
               </label>
+              <label>Dimensi video
+                <select value={settings.outputPreset} onChange={(e) => setSettings((s) => ({ ...s, outputPreset: e.target.value as AnimOutputPreset }))}>
+                  {ANIM_OUTPUT_FORMATS.map((format) => {
+                    const output = ANIM_OUTPUT_PRESETS[format];
+                    return <option key={format} value={format}>{output.label} · {output.width}×{output.height}</option>;
+                  })}
+                </select>
+              </label>
               <label>Bahasa <input value={settings.language} maxLength={2} onChange={(e) => setSettings((s) => ({ ...s, language: e.target.value.toLowerCase() }))} /></label>
               <label>Mode LLM
                 <select value={settings.llmMode} onChange={(e) => setSettings((s) => ({ ...s, llmMode: e.target.value as LabSettings['llmMode'] }))}>
@@ -662,65 +764,111 @@ export default function DirectorLab() {
               <label>Model VC <input value={d.vcModel} onChange={(e) => setDefaults({ vcModel: e.target.value })} /></label>
             </div>
             <p id="temp-hint" className="vk-muted">Suara sementara ditulis <code>model|suara</code>. Model harus terdaftar di console › Applications › VideoKit › AI Tools.</p>
+            <h3 className={styles.h2}>Overlay global · seluruh episode</h3>
+            <p className="vk-muted">Tag, headline, dan subtext berlaku di semua scene. Ukuran huruf memakai acuan px pada lebar 1080 dan diskalakan sesuai format video. Simpan episode untuk mempertahankan perubahan.</p>
+            <div className={styles.form}>
+              <label>Tag
+                <input value={overlaySettings.tag ?? ''} maxLength={20} disabled={!episode}
+                  onChange={(e) => updateEpisodeOverlayText('tag', e.target.value)} />
+              </label>
+              <label>Headline
+                <input value={overlaySettings.headline ?? ''} maxLength={60} disabled={!episode}
+                  onChange={(e) => updateEpisodeOverlayText('headline', e.target.value)} />
+              </label>
+              <label>Subtext
+                <textarea className={styles.textarea} rows={2} value={overlaySettings.subtext ?? ''} maxLength={90} disabled={!episode}
+                  onChange={(e) => updateEpisodeOverlayText('subtext', e.target.value)} />
+              </label>
+              <label>Ukuran huruf tag · {overlayFontSize.tag}px @1080
+                <input type="range" min={14} max={64} step={1} value={overlayFontSize.tag} disabled={!episode}
+                  onChange={(e) => updateEpisodeOverlayFontSize('tag', Number(e.target.value))} />
+              </label>
+              <label>Ukuran huruf headline · {overlayFontSize.headline}px @1080
+                <input type="range" min={28} max={120} step={1} value={overlayFontSize.headline} disabled={!episode}
+                  onChange={(e) => updateEpisodeOverlayFontSize('headline', Number(e.target.value))} />
+              </label>
+              <label>Ukuran huruf subtext · {overlayFontSize.subtext}px @1080
+                <input type="range" min={18} max={80} step={1} value={overlayFontSize.subtext} disabled={!episode}
+                  onChange={(e) => updateEpisodeOverlayFontSize('subtext', Number(e.target.value))} />
+              </label>
+              <label>Posisi horizontal
+                <select value={overlayPosition.horizontal} disabled={!episode}
+                  onChange={(e) => updateEpisodeOverlayPosition('horizontal', e.target.value as OverlayAlignment)}>
+                  {OVERLAY_ALIGNMENTS.map((alignment) => (
+                    <option key={alignment} value={alignment}>{alignment === 'left' ? 'Kiri' : alignment === 'right' ? 'Kanan' : 'Tengah'}</option>
+                  ))}
+                </select>
+              </label>
+              <label>Posisi vertikal
+                <select value={overlayPosition.vertical} disabled={!episode}
+                  onChange={(e) => updateEpisodeOverlayVerticalPosition(e.target.value as OverlayVerticalPosition)}>
+                  {OVERLAY_VERTICAL_POSITIONS.map((position) => (
+                    <option key={position} value={position}>{position === 'top' ? 'Atas' : position === 'bottom' ? 'Bawah' : 'Tengah'}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className={styles.row}>
+              <button className="vk-btn vk-btn-ghost" disabled={!episode} onClick={clearEpisodeOverlay}>Hapus overlay seluruh episode</button>
+            </div>
           </section>
 
           <section className="vk-card">
             <div className={styles.castHead}>
-              <h2 className={styles.h2}>2. Pemeran &amp; suara <span className="vk-muted">({Object.keys(cast).length})</span></h2>
-              <button className="vk-btn vk-btn-ghost" disabled={!!busy || castForm !== null || Object.keys(cast).length >= MAX_CAST}
-                title={Object.keys(cast).length >= MAX_CAST ? `Maksimal ${MAX_CAST} pemeran` : undefined}
-                onClick={() => { setCastForm('baru'); setCastNote(null); }}>+ Tambah pemeran</button>
+              <h2 className={styles.h2}>2. Pemeran <span className="vk-muted">({Object.keys(cast).length})</span></h2>
+              <a className="vk-btn vk-btn-ghost" href="/dev/anim-kit/">Kelola karakter di Galeri</a>
             </div>
-            <p className="vk-muted">Jumlah pemeran bebas (1–{MAX_CAST}); sutradara AI memakai semua pemeran di sini, tiap scene 1–4 tokoh. Ubah pemeran sebelum menulis naskah.</p>
-            {castForm === 'baru' && (
-              <CharacterForm templates={castTemplates} takenIds={Object.keys(cast)} onSave={saveCharacter} onCancel={() => setCastForm(null)} />
+            <p className="vk-muted">Pilih karakter tersimpan dari Galeri atau keluarkan dari pemeran episode. Untuk mengubah nama, tampilan, sifat, atau suara, buka Galeri. Maksimal {MAX_CAST} pemeran; tiap scene memakai 1–4 tokoh.</p>
+            <div className={styles.row}>
+              <select aria-label="Karakter tersimpan dari Galeri" value={selectedCharacterDocument}
+                onChange={(e) => setSelectedCharacterDocument(e.target.value)}>
+                <option value="">{characterCatalogLoading ? 'Memuat koleksi…' : 'Pilih karakter dari Galeri'}</option>
+                {characterCatalog.map((item) => (
+                  <option key={item.documentId} value={item.documentId}>
+                    {item.character.name}{cast[item.character.id] ? ' · sudah di pemeran' : ''}
+                  </option>
+                ))}
+              </select>
+              <button className="vk-btn" disabled={!!busy || !selectedCharacterDocument || (Object.keys(cast).length >= MAX_CAST &&
+                !characterCatalog.some((x) => x.documentId === selectedCharacterDocument && cast[x.character.id]))}
+                onClick={addSavedCharacter}>Pilih karakter</button>
+              <button className="vk-btn vk-btn-ghost" disabled={characterCatalogLoading} onClick={refreshCharacterCatalog}>Muat ulang koleksi</button>
+            </div>
+            <div className={styles.row}>
+              <select aria-label="Template objek tersimpan dari Galeri" value={selectedObjectDocument}
+                onChange={(e) => setSelectedObjectDocument(e.target.value)}>
+                <option value="">{characterCatalogLoading ? 'Memuat template…' : 'Pilih template hewan/objek'}</option>
+                {objectCatalog.map((item) => (
+                  <option key={item.documentId} value={item.documentId}>
+                    {item.name}{cast[objectCastId(item.documentId)] ? ' · sudah di pemeran' : ''}
+                  </option>
+                ))}
+              </select>
+              <button className="vk-btn" disabled={!!busy || !selectedObjectDocument || (Object.keys(cast).length >= MAX_CAST && !cast[selectedObjectId])}
+                onClick={addSavedObject}>Pilih hewan/objek</button>
+            </div>
+            {characterCatalogError && <p className={styles.warn} role="alert">{characterCatalogError}</p>}
+            {!characterCatalogLoading && !characterCatalog.length && !objectCatalog.length && !characterCatalogError && (
+              <p className="vk-muted">Belum ada karakter tersimpan. Buat dan simpan karakter di Galeri Kit Animasi terlebih dahulu.</p>
             )}
             <ul className={styles.cast}>
               {Object.values(cast).map((c) => {
-                const v = c.voice;
-                const target = v?.mode === 'vc' ? (v.voiceRef ? `own:${v.voiceRef}` : v.character ? `lib:${v.character}` : '') : '';
+                const voiceLabel = c.voice?.mode === 'tts'
+                  ? `TTS · ${c.voice.model}${c.voice.voice ? ` / ${c.voice.voice}` : ''}`
+                  : c.voice?.mode === 'vc'
+                    ? `VC · ${c.voice.character ?? (c.voice.voiceRef ? 'suara milik akun' : 'default')} · ${c.voice.model}`
+                    : `Suara default lab · ${d.vcModel}`;
                 return (
                   <li key={c.id}>
                     <div className={styles.castName}>
-                      <strong>{c.name}</strong> <span className="vk-muted">{c.personality}</span>
+                      <strong>{c.name}</strong> <span className="vk-muted">{c.objectTemplate ? `Hewan/objek · ${c.objectTemplate.species}` : c.personality}</span>
                       <span className={styles.castActions}>
-                        <button className="vk-btn vk-btn-ghost" disabled={!!busy || castForm !== null}
-                          onClick={() => { setCastForm(c.id); setCastNote(null); }} aria-label={`Ubah ${c.name}`}>Ubah</button>
-                        <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => removeCharacter(c)} aria-label={`Hapus ${c.name}`}>Hapus</button>
+                        <button className="vk-btn vk-btn-ghost" disabled={!!busy} onClick={() => removeCharacter(c)}
+                          aria-label={`Keluarkan ${c.name} dari pemeran`}>Keluarkan</button>
                       </span>
                     </div>
                     {castNote?.id === c.id && <p className={styles.warn} role="status">{castNote.text}</p>}
-                    {castForm === c.id && (
-                      <CharacterForm editing={c} templates={castTemplates} takenIds={Object.keys(cast)} onSave={saveCharacter} onCancel={() => setCastForm(null)} />
-                    )}
-                    <div className={styles.row}>
-                      <select aria-label={`Mode suara ${c.name}`} value={v?.mode ?? 'vc'} onChange={(e) => setCharVoice(c.id, e.target.value === 'tts' ? { mode: 'tts', model: d.narrator.model, voice: d.temp.voice } : { mode: 'vc', model: d.vcModel })}>
-                        <option value="vc">Act as character (VC)</option><option value="tts">TTS</option>
-                      </select>
-                      {(v?.mode ?? 'vc') === 'vc' ? (
-                        <>
-                          <select aria-label={`Target suara ${c.name}`} value={target} onChange={(e) => {
-                            const [kind, name] = [e.target.value.slice(0, 3), e.target.value.slice(4)];
-                            const lib = voices?.library.find((x) => x.name === name);
-                            const own = voices?.own.find((x) => x.id === name);
-                            const pitch = v?.mode === 'vc' ? v.pitch : undefined;
-                            setCharVoice(c.id, kind === 'lib' && lib ? { mode: 'vc', model: lib.model, character: lib.name, pitch }
-                              : kind === 'own' && own ? { mode: 'vc', model: own.model, voiceRef: own.id, pitch } : { mode: 'vc', model: d.vcModel, pitch });
-                          }}>
-                            <option value="">Target default model</option>
-                            {voices?.library.map((x) => <option key={x.name} value={`lib:${x.name}`}>{x.label} ({x.source})</option>)}
-                            {voices?.own.map((x) => <option key={x.id} value={`own:${x.id}`}>{x.name} (milik akun)</option>)}
-                          </select>
-                          <label className={styles.inline}>Nada {v?.mode === 'vc' && v.pitch ? `${v.pitch > 0 ? '+' : ''}${v.pitch}` : '0'}
-                            <input type="range" min={-2} max={2} step={0.5} value={v?.mode === 'vc' ? v.pitch ?? 0 : 0}
-                              onChange={(e) => setCharVoice(c.id, { ...(v?.mode === 'vc' ? v : { mode: 'vc', model: d.vcModel }), pitch: +e.target.value || undefined })} />
-                          </label>
-                        </>
-                      ) : (
-                        <input aria-label={`Suara TTS ${c.name}`} value={`${v?.mode === 'tts' ? v.model : ''}|${v?.mode === 'tts' ? v.voice ?? '' : ''}`}
-                          onChange={(e) => { const [model, voice] = e.target.value.split('|'); setCharVoice(c.id, { mode: 'tts', model: model ?? '', voice: voice || undefined }); }} />
-                      )}
-                    </div>
+                    {!c.objectTemplate && <p className="vk-muted">{voiceLabel}</p>}
                   </li>
                 );
               })}
@@ -848,6 +996,9 @@ export default function DirectorLab() {
                                 tab={inspectTab} onTab={setInspectTab}
                                 onChange={(next) => { setEpisode(next); setResult(null); }}
                                 speakerName={speakerName}
+                                onSave={() => void save()}
+                                saveLabel={episodeId ? 'Simpan perubahan ke akun' : 'Simpan episode ke akun'}
+                                saveDisabled={!!busy}
                               />
                             )}
                           </li>
@@ -931,7 +1082,9 @@ export default function DirectorLab() {
             <h2 className={styles.h2}>7. Simpan &amp; render</h2>
             <div className={styles.row}>
               <button className="vk-btn vk-btn-ghost" disabled={!!busy || !episode} onClick={() => void save()}>{episodeId ? 'Simpan perubahan' : 'Simpan ke akun'}</button>
-              <button className="vk-btn" disabled={!!busy || !preview.compiled} onClick={() => void doRender()}>Render MP4 1080×1920</button>
+              <button className="vk-btn" disabled={!!busy || !preview.compiled} onClick={() => void doRender()}>
+                Render MP4 {ANIM_OUTPUT_PRESETS[settings.outputPreset].width}×{ANIM_OUTPUT_PRESETS[settings.outputPreset].height}
+              </button>
             </div>
             {summary && (summary.temp > 0 || summary.stale > 0 || summary.none > 0) && (
               <p className={styles.warn}>Masih ada {summary.temp} suara sementara, {summary.stale} usang, {summary.none} tanpa suara.</p>

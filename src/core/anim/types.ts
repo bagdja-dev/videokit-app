@@ -1,6 +1,9 @@
 // Kit Studio Animasi (plan/videokit/animation-studio/overview.md §4–§5). Tipe data murni: dipakai pratinjau (main
 // thread), render (compositor worker), dan uji unit. Tidak boleh bergantung pada DOM atau three.js.
 // Skema validasi (zod) yang sepadan ada di schema.ts — ubah keduanya bersamaan.
+import type { ObjectAction, ObjectTemplate } from './object-template';
+export { OBJECT_ACTIONS } from './object-template';
+export type { ObjectAction } from './object-template';
 
 export const JOINTS = [
   'hips', 'spine', 'chest', 'neck', 'head',
@@ -153,6 +156,8 @@ export interface CharacterSpec {
   personality?: string;
   /** Cara suara tokoh dibuat (overview §7.2). Kosong = vc dengan target default. */
   voice?: VoiceSpec;
+  /** Template prosedural non-manusia dari Galeri; bila ada, renderer memakai rig objek. */
+  objectTemplate?: ObjectTemplate;
 }
 
 export const CAMERA_PRESETS = ['wide', 'medium', 'closeup', 'extreme_closeup', 'top_down', 'low_angle', 'over_shoulder'] as const;
@@ -181,7 +186,7 @@ export interface CameraSpec {
 }
 
 /** Bagian yang diatur tangan; revisi sutradara tidak menimpanya (AS-D18). */
-export type BeatLock = 'camera' | 'facing' | 'gestures';
+export type BeatLock = 'camera' | 'facing' | 'gestures' | 'objectActions';
 export type SceneLock = 'camera' | 'actors';
 
 export interface ActorPlacement {
@@ -197,6 +202,8 @@ export interface ActorPlacement {
   offset?: [number, number];
   /** Putar badan sepanjang scene (derajat): 0 = menghadap kamera, + = ke kanan layar. Mengalahkan `facing`. */
   rotate?: number;
+  /** Putar kepala relatif ke badan sepanjang scene (derajat). */
+  headRotate?: number;
   /** Barang di tangan sejak awal scene. */
   holding?: { R?: string; L?: string };
 }
@@ -210,6 +217,24 @@ export interface BeatGesture {
   /** Untuk gesture ber-`aim`: tokoh, 'kamera', atau barang di lokasi. */
   target?: string;
 }
+
+export interface ObjectAnimationCue {
+  animationId: string;
+  /** Detik sejak awal beat. */
+  at: number;
+  /** Default: pembicara. */
+  actor?: string;
+}
+
+export interface LegacyObjectActionCue {
+  action: ObjectAction;
+  /** Detik sejak awal beat. */
+  at: number;
+  /** Default: pembicara. */
+  actor?: string;
+}
+
+export type ObjectActionCue = ObjectAnimationCue | LegacyObjectActionCue;
 
 export interface Reaction {
   character: string;
@@ -237,6 +262,7 @@ export interface BeatSpec {
   visemes?: string;
   expression?: Expression;
   gestures?: BeatGesture[];
+  objectActions?: ObjectActionCue[];
   /** Pembicara menatap tokoh ini atau 'kamera'. */
   lookAt?: string;
   /** Kamera khusus beat ini (cut), kembali ke kamera scene setelahnya. */
@@ -255,7 +281,20 @@ export interface BeatSpec {
   gapAfterMs?: number;
 }
 
-export interface OverlaySpec { headline?: string; subtext?: string; tag?: string }
+export const OVERLAY_FONT_SIZE_DEFAULTS = { tag: 34, headline: 68, subtext: 40 } as const;
+export const OVERLAY_ALIGNMENTS = ['left', 'center', 'right'] as const;
+export type OverlayAlignment = (typeof OVERLAY_ALIGNMENTS)[number];
+export const OVERLAY_VERTICAL_POSITIONS = ['top', 'center', 'bottom'] as const;
+export type OverlayVerticalPosition = (typeof OVERLAY_VERTICAL_POSITIONS)[number];
+export const OVERLAY_POSITION_DEFAULTS = { horizontal: 'center', vertical: 'top' } as const;
+
+export interface OverlaySpec {
+  headline?: string;
+  subtext?: string;
+  tag?: string;
+  fontSize?: { tag?: number; headline?: number; subtext?: number };
+  position?: { horizontal?: OverlayAlignment; vertical?: OverlayVerticalPosition };
+}
 
 export interface SceneSpec {
   id: string;
@@ -263,6 +302,7 @@ export interface SceneSpec {
   camera: CameraSpec;
   actors: ActorPlacement[];
   beats: BeatSpec[];
+  /** Overlay legacy per-scene; AnimEpisode.overlay overrides it globally. */
   overlay?: OverlaySpec;
   padAfterMs?: number;
   locked?: SceneLock[];
@@ -308,6 +348,8 @@ export interface AnimEpisode {
   characters: Record<string, CharacterSpec>;
   /** Lokasi kustom (milik akun / buatan AI). Lokasi bawaan kit dirujuk lewat id saja. */
   environments?: Record<string, EnvironmentSpec>;
+  /** Teks overlay yang berlaku untuk seluruh episode; overrides overlay legacy per-scene. */
+  overlay?: OverlaySpec;
   scenes: SceneSpec[];
   /** Musik latar sepanjang episode (id dari pustaka audio kit). */
   bgm?: { id: string; volume?: number };
